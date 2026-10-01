@@ -44,6 +44,7 @@ class Profile:
     gps_sigma: float            # m, ruido horizontal del GPS (1 sigma)
     acc_max: float = 0.0        # m/s², aceleración del sprint de carrera (0: la de acc_hor)
     gust_max: float = 0.0       # m/s, racha pico prevista con la que aún despega (0: sin comprobación; ver gust_peak)
+    cells: int = 6              # celdas LiPo en serie (6S por defecto): da la tensión y, con la descarga, su caída
     tko_speed: float = 1.5      # MPC_TKO_SPEED
     land_speed: float = 0.7     # MPC_LAND_SPEED
     tau_att: float = 0.08       # s, respuesta de actitud (ESTIMADO, bucle interno rápido)

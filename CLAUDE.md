@@ -35,7 +35,7 @@ conocen el mapa (lo que cambia en la fase 2) y el plan de la fase 2.
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 54 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 57 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min

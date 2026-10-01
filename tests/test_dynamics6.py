@@ -86,3 +86,22 @@ def test_x650_does_not_take_off_when_the_forecast_gust_is_above_its_limit():
     assert Simulation(profile="x650", wind_speed=10, gusts=1, seed=1).status == "grounded"   # 16 m/s > 13
     assert Simulation(profile="x650", wind_speed=8, gusts=1, seed=1).status == "flying"      # 12,8 m/s
     assert Simulation(profile="x650", wind_speed=12, gusts=0, seed=1).status == "flying"     # sin ráfagas
+
+
+def test_battery_sag_reduces_max_thrust_as_it_empties():
+    """La tensión baja con la descarga: el empuje máximo disponible cae del principio al final del vuelo."""
+    d = Multirotor6DOF(PROFILES["x650"], (20.0, 20.0, 0.0), 0.0)
+    d.energy_wh = 0.0
+    lleno = d._battery_factor()
+    d.energy_wh = PROFILES["x650"].battery_wh * 0.9
+    casi_vacio = d._battery_factor()
+    assert 0.95 < lleno <= 1.0 and casi_vacio < lleno - 0.1
+
+
+def test_ground_effect_boosts_thrust_near_the_floor_only():
+    """El efecto suelo (Cheeseman-Bennett) sube el empuje cerca del suelo y es ~1 a altura de vuelo."""
+    from dron.dynamics import ground_effect
+    p = PROFILES["x650"]
+    assert ground_effect(p, 0.1) > 1.02          # a 0,1 m, empuja más
+    assert ground_effect(p, 0.1) <= 1.15         # acotado
+    assert abs(ground_effect(p, 5.0) - 1.0) < 1e-3   # a 5 m, nada

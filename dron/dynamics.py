@@ -26,6 +26,26 @@ from .world import LENGTH, WIDTH, Box, World
 
 HARD_VZ, HARD_VXY = 2.0, 3.0
 MAX_TILT_RATE = math.radians(300)  # rad/s (Matrice 350 RTK: 300°/s en cabeceo)
+# BATERÍA LiPo: la tensión por celda baja de 4,2 V (llena) a ~3,3 V (vacía) según la carga que queda, y cae un poco
+# más cuanto más se le pide (resistencia interna). El empuje máximo de los motores va con la tensión (RPM ∝ V, empuje
+# ∝ RPM²): al final del vuelo o en maniobras bruscas el dron tiene menos margen. Para un rescate importa saber cuánto
+# vuela de verdad y que no se "quede sin fuerza" lejos de casa. DRON_BATTERY=0 lo desactiva (empuje siempre al máximo).
+BATTERY = __import__("os").environ.get("DRON_BATTERY", "1") != "0"
+V_FULL, V_NOM, V_EMPTY = 4.2, 3.7, 3.3   # V por celda: llena, nominal, "vacía" en reposo
+R_CELL = 0.012                            # ohmios por celda (ESTIMADO: pack LiPo de alta descarga con su cableado)
+# EFECTO SUELO: cerca del suelo las hélices empujan más (el aire rebota). Modelo de Cheeseman y Bennett (1955):
+# T_cerca / T_lejos = 1 / (1 − (R / 4h)²), con R el radio de la hélice y h la altura sobre el suelo. Solo se nota
+# por debajo de ~1 radio (en el X650, ~0,4 m): ayuda a despegar y suaviza el aterrizaje. Acotado al +15 %.
+# DRON_GROUND=0 lo desactiva.
+GROUND_EFFECT = __import__("os").environ.get("DRON_GROUND", "1") != "0"
+
+
+def ground_effect(prof, height: float) -> float:
+    if not GROUND_EFFECT:
+        return 1.0
+    r = 0.55 * prof.arm                    # radio de la hélice (ESTIMADO a partir del brazo)
+    ratio = r / (4.0 * max(height, 0.05))
+    return float(min(1.15, 1.0 / max(1.0 - ratio * ratio, 0.87)))
 
 
 def rotate_towards(a: np.ndarray, b: np.ndarray, max_angle: float) -> np.ndarray:
@@ -71,6 +91,7 @@ class Multirotor:
         self.cmd_yaw = yaw
         self.energy_wh = 0.0
         self.drag_mult = 1.0                   # >1 con lluvia
+        self.volt_factor = 1.0                 # factor sobre el empuje máximo por la tensión de la batería (ver battery)
 
     @property
     def tilt(self) -> float:
@@ -80,12 +101,27 @@ class Multirotor:
         """Potencia eléctrica (W): la de vuelo estacionario escalada por (T/g)^1,5 (teoría del momento) + 10 %."""
         return self.prof.hover_power_w * (0.1 + 0.9 * (max(self.thrust, 0.0) / G) ** 1.5)
 
+    def _battery_factor(self) -> float:
+        """Factor (≤1) sobre el empuje máximo por la tensión de la batería. Tensión en reposo según la carga que queda
+        (de V_FULL a V_EMPTY), menos la caída por la corriente que se pide (I·R). El empuje máximo va con (V/V_full)²
+        (empuje ∝ RPM² ∝ V²). Devuelve 1 con la batería desactivada."""
+        if not BATTERY:
+            return 1.0
+        c = self.prof.cells
+        soc = max(0.0, 1.0 - self.energy_wh / max(self.prof.battery_wh, 1e-6))   # carga que queda (0-1)
+        v_rest = V_EMPTY + (V_FULL - V_EMPTY) * soc                              # V/celda en reposo
+        v_pack = v_rest * c
+        current = self.power() / max(v_pack, 1e-6)                               # A que pide ahora mismo
+        v_cell = max(v_rest - current * R_CELL, 2.8)                            # V/celda bajo carga
+        return float(min(1.0, (v_cell / V_FULL) ** 2))
+
     def step(self, dt: float, wind: np.ndarray, world: World):
         if self.crashed:
             return
         prof = self.prof
         # motores y actitud (bucle interno rápido, primer orden)
-        t_cmd = float(np.clip(self.cmd_thrust, 0.0, prof.twr * G))
+        self.volt_factor = self._battery_factor()
+        t_cmd = float(np.clip(self.cmd_thrust, 0.0, prof.twr * G * self.volt_factor))
         self.thrust += (t_cmd - self.thrust) * min(1.0, dt / prof.tau_motor)
         z_cmd = self.cmd_z / np.linalg.norm(self.cmd_z)
         ang = math.acos(float(np.clip(self.z_body @ z_cmd, -1, 1)))
@@ -96,7 +132,8 @@ class Multirotor:
         self.yaw = (self.yaw + math.pi) % (2 * math.pi) - math.pi
         # traslación
         v_air = self.v - wind
-        a = self.thrust * self.z_body + np.array([0.0, 0.0, -G]) - prof.drag * self.drag_mult * np.linalg.norm(v_air) * v_air
+        ge = ground_effect(prof, self.p[2] - world.surface(self.p[0], self.p[1]))
+        a = ge * self.thrust * self.z_body + np.array([0.0, 0.0, -G]) - prof.drag * self.drag_mult * np.linalg.norm(v_air) * v_air
         if self.on_ground:
             if a[2] <= 0:            # posado: el suelo sostiene al dron
                 self.v[:] = 0.0
@@ -324,7 +361,8 @@ class Multirotor6DOF(Multirotor):
         # constantes de este paso
         g = prof.inner
         self._rmax, self._ymax = math.radians(g["rate_max"]), math.radians(g["yawrate_max"])
-        self._fmax = self.f_max
+        self.volt_factor = self._battery_factor()
+        self._fmax = self.f_max * self.volt_factor
         self._aup = 1.0 / (prof.tau_up * self.tau_mult)
         self._adn = 1.0 / (prof.tau_down * self.tau_mult)
         cz = self.cmd_z
@@ -358,6 +396,7 @@ class Multirotor6DOF(Multirotor):
         vx, vy, vz = float(self.v[0]), float(self.v[1]), float(self.v[2])
         ax = ay = az = 0.0
         m = prof.mass
+        ge = ground_effect(prof, pz - world.surface(px, py))
         for _ in range(self.SUB):
             self._inner(h, zd)
             total = self.f[0] + self.f[1] + self.f[2] + self.f[3]
@@ -374,7 +413,7 @@ class Multirotor6DOF(Multirotor):
             r = self.r
             ux, uy, uz = vx - wx_, vy - wy_, vz - wz_
             dk = k_drag * math.sqrt(ux * ux + uy * uy + uz * uz)
-            T = total / m
+            T = total / m * ge
             ax = T * r[2] - dk * ux
             ay = T * r[5] - dk * uy
             az = T * r[8] - G - dk * uz

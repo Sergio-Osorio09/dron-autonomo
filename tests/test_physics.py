@@ -84,7 +84,7 @@ def test_landing_on_a_roof_is_not_a_crash_but_hitting_a_wall_is():
     w = World(Terrain("plano", random.Random(0)), [roof], (5, 5, 0.0), (35, 20, 8.05), "azotea", "ciudad", 0)
     d = Multirotor(prof, (35, 20, 9.0))
     d.on_ground, d.v[2] = False, -0.7
-    d.cmd_thrust = d.thrust = G
+    d.cmd_thrust = d.thrust = 0.9 * G   # algo menos del empuje de vuelo: baja y se posa (con efecto suelo, a G flotaría)
     for _ in range(600):
         d.step(0.005, np.zeros(3), w)
     assert d.crashed is None and d.on_ground and abs(d.p[2] - (8.0 + d.gear)) < 1e-6

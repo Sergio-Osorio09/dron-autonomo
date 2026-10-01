@@ -427,3 +427,23 @@ y ronda 2 (λ 16, 40 generaciones, 4 mundos), clásico e híbrido del X650, ~6 h
   rendimiento o `powercfg /powerthrottling disable /path <python.exe>`.
 **Aprendizaje:** el filtro de validación en semillas nuevas es imprescindible: 2 de los 4 entrenamientos "mejoraron"
 en sus mundos y habrían empeorado el dron de verdad.
+
+## Hito 23 · Fase 1 (realismo físico), enfocada al rescate
+
+Para que lo que entrenamos valga en el dron real y, sobre todo, para saber cuánto vuela de verdad en una misión de
+búsqueda y rescate:
+- **Caída de tensión de la batería** (`dynamics.BATTERY`, `DRON_BATTERY=0` la quita): la tensión de la LiPo baja de
+  4,2 a ~3,3 V por celda según la carga que queda, y cae más cuanto más se le pide (resistencia interna, R_CELL
+  estimada). El empuje máximo va con (V/V_lleno)² (empuje ∝ RPM² ∝ V²). Nuevo campo `cells` por dron (6S en el X650).
+  Al final del vuelo o en maniobras bruscas el dron tiene menos margen; a nivel de vuelo estacionario no cambia la
+  autonomía. Autonomía del X650 medida: **~25 min** con la batería de 10000 mAh.
+- **Efecto suelo** (`dynamics.ground_effect`, Cheeseman y Bennett 1955, `DRON_GROUND=0` lo quita): cerca del suelo las
+  hélices empujan más, hasta +15 %, solo por debajo de ~1 radio (~0,4 m en el X650). Ayuda a despegar y suaviza el
+  aterrizaje. Radio de hélice estimado como 0,55 × brazo.
+- No cambian carreras (10,4 s el híbrido del X650, igual que antes) ni la evaluación. 57 tests (+2 del enjambre).
+- Ajustado un test de aterrizaje en azotea: con efecto suelo, a empuje de vuelo exacto el dron flota; se posa con algo
+  menos de empuje (lo que hace el controlador de verdad).
+
+**Pendiente de la fase 1, baja prioridad:** pérdida de empuje de las hélices con la velocidad y arrastre lineal de los
+rotores (Faessler et al. 2018). Importan sobre todo a alta velocidad (carrera, congelada); el rescate vuela despacio.
+La prealimentación del arrastre del control (hito 18) ya cubre buena parte.
