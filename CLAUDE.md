@@ -5,8 +5,10 @@ otros proyectos (`laya-2048`, `laya-drone`). Este proyecto NO usa Laya ni redes 
 clásicos de robótica como los de drones reales.
 
 Lee primero `docs/CONTEXTO.md`, que tiene la arquitectura, los datos reales, las lecciones aprendidas y el plan de fases.
-**En un chat nuevo, empieza por la sección 6 de `docs/CONTEXTO.md`:** estado actual, pendientes, qué partes del código
-conocen el mapa (lo que cambia en la fase 2) y el plan de la fase 2.
+**En un chat nuevo, empieza por la última entrada de `docs/BITACORA.md`** (memoria del proyecto, sesión a sesión) y
+la sección 6 de `docs/CONTEXTO.md`: estado actual, pendientes, qué partes del código conocen el mapa (lo que cambia en
+la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada arriba en `docs/BITACORA.md`**
+(hecho, decidido y por qué, medido, pendiente, dónde). Lo que hacen otros grupos y sus fuentes: `docs/INVESTIGACION.md`.
 
 ## Reglas de trabajo
 
@@ -17,6 +19,10 @@ conocen el mapa (lo que cambia en la fase 2) y el plan de la fase 2.
 - `dron/dynamics.py` es la única fuente de verdad de la física, y `dron/world.py` de la geometría. La física por
   defecto es la de 4 motores (`Multirotor6DOF`, con el autopiloto interno de PX4); `DRON_PHYSICS=simple` usa la de
   antes. Las ganancias de cada dron las ajusta el autotune (`dron/autotune.json`; `DRON_AUTOTUNE=0` sin él).
+- El control de posición lleva **INDI en aceleración** por defecto (`dron/indi.py`: mide con el acelerómetro la fuerza
+  que el modelo no explica, como viento o carga; `DRON_INDI=no` lo quita, `rate`/`ambos` prueban el de velocidad
+  angular, no adoptado). Para compararlo de forma justa, `defects=True` (DRON_DEFECTS=1) da los defectos del dron real
+  (motores, centro de gravedad, ruido de giróscopo y acelerómetro); `drop_at=t` suelta la carga útil en vuelo.
 - En la carrera, la embestida (`mission.RAM`) desbloquea inclinación y velocidad con la meta a la vista (`DRON_RAM=0`
   la quita). Con búsqueda, un objetivo en movimiento solo se conoce por la cámara (`Mission.camera_only`).
 - La web (`ui/`) solo dibuja; three.js se carga desde jsDelivr.
@@ -35,7 +41,7 @@ conocen el mapa (lo que cambia en la fase 2) y el plan de la fase 2.
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 57 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 65 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min
@@ -47,4 +53,6 @@ python eval/apply_evolved.py                                                    
 python eval/train_all.py                                                               # clásico e híbrido en el X650, varias horas
 python eval/maniobras.py --autotune                                                    # escalón, parada, círculo y giro (destreza)
 python eval/autotune.py --profile x650 --jobs 4                                         # autotune de las ganancias del dron (~10 min)
+python eval/indi.py --n 20 --jobs 10                                                   # INDI frente a PX4: estacionario con ráfagas, círculo, soltar carga, hélice (~2 min)
+python eval/bench.py --n 30 defects=1 indi=no wind_speed=8 gusts=1                     # misión con defectos y viento (cambiar indi=acc para comparar)
 ```

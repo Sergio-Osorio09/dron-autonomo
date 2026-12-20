@@ -17,6 +17,7 @@ respuesta de primer orden y la física de verdad está en la traslación.
     chocar con el edificio.
 """
 import math
+import random
 from typing import Optional
 
 import numpy as np
@@ -232,6 +233,52 @@ class Multirotor6DOF(Multirotor):
         self.yaw_sp, self.yaw_rate_sp = yaw, 0.0
         self.sticks = (0.0, 0.0, 0.0, 0.0)       # empuje, balanceo, cabeceo, guiñada (las dos palancas)
         self.tau_mult = 1.0
+        # lo que CREE el autopiloto (en un dron perfecto, lo real): masa (cambia si se suelta la carga y la aprende el
+        # estimador del empuje de estacionario, indi.HoverThrustEstimator) e inercias
+        self.m_ctrl = profile.mass
+        self.J_ctrl = profile.inertia
+        # defectos del dron real (indi.make_defects): empuje de cada motor a las mismas RPM, centro de gravedad,
+        # ruido del giróscopo. Sin defectos, el dron es perfecto (lo de siempre)
+        self.eff = (1.0, 1.0, 1.0, 1.0)
+        self.mot_cg = self.mot
+        self.gyro_noise = 0.0
+        self.indi_rate = False
+        self._real = False                       # giróscopo medido y filtrado como en PX4 (con defectos o INDI)
+
+    def configure(self, defects=None, indi_rate: bool = False, seed: int = 0):
+        """Defectos del dron real y/o INDI en velocidad angular (ver dron/indi.py). Con cualquiera de los dos, los
+        lazos usan el giróscopo MEDIDO: con ruido y el filtro de PX4 (IMU_GYRO_CUTOFF 40 Hz; la derivada del PID,
+        IMU_DGYRO_CUTOFF 30 Hz), igual para el PID y el INDI."""
+        from . import indi
+        h = 1.0 / 1000.0
+        if defects:
+            self.eff = tuple(defects["eff"])
+            cx, cy = defects["cg"]
+            self.mot_cg = tuple((x - cx, y - cy, s) for x, y, s in self.mot)
+            self.gyro_noise = defects["gyro"]
+        self.indi_rate = indi_rate
+        self._real = bool(defects) or indi_rate
+        self._rng = random.Random(seed * 31 + 7)
+        self._f_gyro = indi.LowPass2(40.0, h)
+        self._f_dgyro = indi.LowPass2(30.0, h)
+        self._f_alpha = indi.LowPass2(indi.RATE_HZ, h)
+        self._f_tau1 = indi.LowPass2(40.0, h)
+        self._f_tau2 = indi.LowPass2(indi.RATE_HZ, h)
+        self._wm_prev = None
+        self._dw = [0.0, 0.0, 0.0]
+
+    def _gyro(self):
+        """Velocidad angular medida (con ruido) y filtrada a 40 Hz, como la que usan los lazos de PX4."""
+        n, g = self.gyro_noise, self._rng.gauss
+        w = self.w
+        return self._f_gyro((w[0] + g(0.0, n), w[1] + g(0.0, n), w[2] + g(0.0, n)) if n > 0 else w)
+
+    def _torque_nominal(self):
+        """Par que dan los motores según su telemetría de RPM (sin saber sus defectos ni el centro de gravedad)."""
+        f0, f1, f2, f3 = self.f
+        (x0, y0, s0), (x1, y1, s1), (x2, y2, s2), (x3, y3, s3) = self.mot
+        return (y0 * f0 + y1 * f1 + y2 * f2 + y3 * f3, -(x0 * f0 + x1 * f1 + x2 * f2 + x3 * f3),
+                self.prof.k_m * (s0 * f0 + s1 * f1 + s2 * f2 + s3 * f3))
 
     @property
     def f_max(self) -> float:
@@ -265,22 +312,44 @@ class Multirotor6DOF(Multirotor):
         ffx, ffy = getattr(self, "_tilt_ff", (0.0, 0.0))
         sp = (max(-rmax, min(rmax, ap * ex + ffx)), max(-rmax, min(rmax, ap * ey + ffy)),
               max(-ymax, min(ymax, YAW_WEIGHT * g["yaw_p"] * eyaw + self.yaw_rate_sp)))
-        # --- velocidad angular: PID (derivada sobre la medida) → par normalizado
-        w, wp, it = self.w, self.w_prev, self.integ
-        out = [0.0, 0.0, 0.0]
-        for i in range(3):
-            e = sp[i] - w[i]
-            if i < 2:
-                kp, ki, kd = g["rate_p"], g["rate_i"], g["rate_d"]
-            else:
-                kp, ki, kd = g["yawrate_p"], g["yawrate_i"], 0.0
-            v = it[i] + ki * e * dt
-            it[i] = -0.3 if v < -0.3 else (0.3 if v > 0.3 else v)          # MC_RR_INT_LIM 0,3
-            out[i] = kp * e + it[i] - kd * (w[i] - wp[i]) / dt
-        self.w_prev = [w[0], w[1], w[2]]
-        roll, pitch, yawc = out
         fm = self._fmax
-        thr = self.cmd_thrust * prof.mass / (4.0 * fm)
+        w, wp, it = (self._gyro() if self._real else self.w), self.w_prev, self.integ
+        if self.indi_rate:
+            # --- velocidad angular: INDI. α medida = derivada del giróscopo filtrado; par aplicado = el de las RPM,
+            # con los MISMOS filtros (si no, el retraso de una señal se tomaría por perturbación)
+            al = self._f_alpha(((w[0] - wp[0]) / dt, (w[1] - wp[1]) / dt, (w[2] - wp[2]) / dt))
+            if self.on_ground:
+                # posado, el suelo no deja girar: el incremento se acumularía como un integrador sin freno (los
+                # motores se iban a 0 y al máximo y no despegaba). Como en Paparazzi, el INDI empieza en el aire
+                self._f_tau1.reset()
+                self._f_tau2.reset()
+                ta = (0.0, 0.0, 0.0)
+            else:
+                ta = self._f_tau2(self._f_tau1(self._torque_nominal()))
+            Ix, Iy, Iz = self.J_ctrl
+            kr, ky = self._indi_k
+            tx = ta[0] + Ix * (kr * (sp[0] - w[0]) - al[0])
+            ty = ta[1] + Iy * (kr * (sp[1] - w[1]) - al[1])
+            tz = ta[2] + Iz * (ky * (sp[2] - w[2]) - al[2])
+            a2 = 2.0 * prof.arm * fm
+            roll, pitch, yawc = tx / a2, ty / a2, tz / (4.0 * prof.k_m * fm)
+        else:
+            # --- velocidad angular: PID (derivada sobre la medida) → par normalizado
+            out = [0.0, 0.0, 0.0]
+            if self._real:                       # derivada filtrada (IMU_DGYRO_CUTOFF)
+                self._dw = self._f_dgyro(((w[0] - wp[0]) / dt, (w[1] - wp[1]) / dt, (w[2] - wp[2]) / dt))
+            for i in range(3):
+                e = sp[i] - w[i]
+                if i < 2:
+                    kp, ki, kd = g["rate_p"], g["rate_i"], g["rate_d"]
+                else:
+                    kp, ki, kd = g["yawrate_p"], g["yawrate_i"], 0.0
+                v = it[i] + ki * e * dt
+                it[i] = -0.3 if v < -0.3 else (0.3 if v > 0.3 else v)          # MC_RR_INT_LIM 0,3
+                out[i] = kp * e + it[i] - kd * (self._dw[i] if self._real else (w[i] - wp[i]) / dt)
+            roll, pitch, yawc = out
+        self.w_prev = [w[0], w[1], w[2]]
+        thr = self.cmd_thrust * self.m_ctrl / (4.0 * fm)
         thr = 0.0 if thr < 0.0 else (1.0 if thr > 1.0 else thr)
         # --- mezclador con la prioridad de PX4: balanceo y cabeceo > empuje > guiñada
         rp = [mr * roll + mp * pitch for mr, mp, _ in self.mix]
@@ -309,8 +378,9 @@ class Multirotor6DOF(Multirotor):
         """Sólido rígido: pares de los cuatro motores → velocidad angular → orientación (Rodrigues, en floats)."""
         prof = self.prof
         Ix, Iy, Iz = prof.inertia
-        f0, f1, f2, f3 = self.f
-        (x0, y0, s0), (x1, y1, s1), (x2, y2, s2), (x3, y3, s3) = self.mot
+        e0, e1, e2, e3 = self.eff               # empuje real de cada motor (defectos) y brazos desde el c. de g.
+        f0, f1, f2, f3 = self.f[0] * e0, self.f[1] * e1, self.f[2] * e2, self.f[3] * e3
+        (x0, y0, s0), (x1, y1, s1), (x2, y2, s2), (x3, y3, s3) = self.mot_cg
         tx = y0 * f0 + y1 * f1 + y2 * f2 + y3 * f3
         ty = -(x0 * f0 + x1 * f1 + x2 * f2 + x3 * f3)
         tz = prof.k_m * (s0 * f0 + s1 * f1 + s2 * f2 + s3 * f3)
@@ -365,6 +435,11 @@ class Multirotor6DOF(Multirotor):
         self._fmax = self.f_max * self.volt_factor
         self._aup = 1.0 / (prof.tau_up * self.tau_mult)
         self._adn = 1.0 / (prof.tau_down * self.tau_mult)
+        if self.indi_rate:
+            # ganancias del INDI: las mismas que el P de PX4 pasadas a aceleración angular (par normalizado → N·m → /J)
+            fmn = self.f_max
+            self._indi_k = (g["rate_p"] * 2.0 * prof.arm * fmn / self.J_ctrl[0],
+                            g["yawrate_p"] * 4.0 * prof.k_m * fmn / self.J_ctrl[2])
         cz = self.cmd_z
         nz = math.sqrt(cz[0] * cz[0] + cz[1] * cz[1] + cz[2] * cz[2])
         zd = (cz[0] / nz, cz[1] / nz, cz[2] / nz)
@@ -397,9 +472,11 @@ class Multirotor6DOF(Multirotor):
         ax = ay = az = 0.0
         m = prof.mass
         ge = ground_effect(prof, pz - world.surface(px, py))
+        e0, e1, e2, e3 = self.eff
         for _ in range(self.SUB):
             self._inner(h, zd)
-            total = self.f[0] + self.f[1] + self.f[2] + self.f[3]
+            f = self.f
+            total = f[0] * e0 + f[1] * e1 + f[2] * e2 + f[3] * e3
             if self.on_ground:
                 if total / m * self.r[8] <= G:     # posado: el suelo lo sostiene, nivelado
                     self.w = [0.0, 0.0, 0.0]
@@ -431,7 +508,7 @@ class Multirotor6DOF(Multirotor):
         self.R = np.array([r[0:3], r[3:6], r[6:9]])
         self.z_body = np.array([r[2], r[5], r[8]])
         self.yaw = math.atan2(r[3], r[0])
-        self.thrust = sum(self.f) / m
+        self.thrust = sum(fi * ei for fi, ei in zip(self.f, self.eff)) / m
         self.energy_wh += self.power() * dt / 3600
         if self.on_ground:
             return

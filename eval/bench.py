@@ -44,10 +44,13 @@ def fly(args):
     while not s.done:
         s.step(0.5)
     m = s.mission
+    land = None
+    if drones == 1 and s.status == "success" and m.mode == "aterrizar":   # precisión del aterrizaje (horizontal)
+        land = round(float(math.hypot(s.drone.p[0] - m.pad[0], s.drone.p[1] - m.pad[1])), 3)
     return {"semilla": seed, "resultado": s.status, "causa": s.cause or "", "tiempo": round(s.t, 2),
             "hallada": None if getattr(m, "found_t", None) is None else round(m.found_t, 2),
             "perdido": getattr(m, "lost_count", 0), "distancia": round(s.distance, 1),
-            "replanificaciones": m.replans, "cpu": round(time.time() - t0, 1)}
+            "replanificaciones": m.replans, "aterrizaje": land, "cpu": round(time.time() - t0, 1)}
 
 
 def parse_kw(items):
@@ -89,6 +92,11 @@ def main():
         p90 = times[min(len(times) - 1, int(math.ceil(0.9 * len(times))) - 1)]
         print("tiempo (éxitos): media %.1f s · mediana %.1f s · p90 %.1f s" % (
             statistics.mean(times), statistics.median(times), p90))
+    lands = [r["aterrizaje"] for r in ok if r.get("aterrizaje") is not None]
+    if lands:
+        print("aterrizaje (distancia a la plataforma): media %.2f m · p90 %.2f m · peor %.2f m" % (
+            statistics.mean(lands), sorted(lands)[min(len(lands) - 1, int(math.ceil(0.9 * len(lands))) - 1)],
+            max(lands)))
     fails = Counter((r["resultado"], r["causa"]) for r in rows if r["resultado"] != "success")
     for (res, cause), c in fails.most_common():
         print("  %s%s: %d (semillas %s)" % (res, " (" + cause + ")" if cause else "", c,

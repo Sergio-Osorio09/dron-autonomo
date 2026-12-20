@@ -172,12 +172,21 @@ class Sensors:
         self.last_gps: Optional[np.ndarray] = None
         self.last_rays: List[Dict] = []
         self.depth_on = False   # la cámara de profundidad solo hace falta para construir el mapa (fase 2)
+        self.acc_vib = 0.0      # m/s² de vibración en el acelerómetro (defectos del dron real, dron/indi.py)
+        self.att_err = None
 
     def _n(self, sigma: float) -> float:
         return self.rng.gauss(0, sigma * self.m) if self.m > 0 else 0.0
 
     def imu(self, true_acc: np.ndarray, dt: float) -> np.ndarray:
         b = self.acc_bias.step(dt)
+        vib = self.acc_vib       # vibración de los motores tras el filtro (solo con defectos, dron/indi.py)
+        if vib > 0:              # y el error de actitud al pasar a ejes del mundo
+            if self.att_err is None:
+                from .indi import AttitudeError
+                self.att_err = AttitudeError(self.rng)
+            tilt = self.att_err.step(dt, float(true_acc[2]) + 9.81)
+            return true_acc + b + tilt + np.array([self._n(0.1) + self.rng.gauss(0, vib) for _ in range(3)])
         return true_acc + b + np.array([self._n(0.1) for _ in range(3)])
 
     def read(self, t: float, p: np.ndarray, v: np.ndarray, yaw: float, world, pad) -> Dict:

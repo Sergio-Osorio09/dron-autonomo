@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "dron-autonomo", "runtimeExecutable": "python", "runtimeArgs": ["server.py"], "port": 7873 }
+    { "name": "dron-autonomo", "runtimeExecutable": "C:\\Users\\SERGIO\\AppData\\Local\\Programs\\Python\\Python312\\python.exe", "runtimeArgs": ["server.py"], "port": 7873 }
   ]
 }

@@ -31,7 +31,7 @@ from .mapping import OccupancyMap
 from .mission import GATE_RADIUS, PAD_RADIUS, RACE_DIVE, Mission
 from .params import PROFILES, gust_peak, with_payload
 from .planning import ClearanceGrid, astar, MARGIN
-from . import pilots, tuning
+from . import indi, pilots, tuning
 from .search import SEARCH_MODES, Searcher, make_area
 from .target import EvaderMotion
 from .sensors import NOISE_LEVELS, RAIN, VIO_SIGMA, Sensors, clearance_below, depth_sectors
@@ -85,7 +85,8 @@ class Simulation:
                  density: str = "normal", goal_kind: str = "suelo", mode: str = "aterrizar", rain: str = "no",
                  motion: str = "fija", map_mode: str = "conocido", search: str = "no", shared=None,
                  pilot: str = "clasico", dyn_rand=None, physics: str = PHYSICS, ram: bool = True,
-                 payload: float = 0.0):
+                 payload: float = 0.0, indi: str = indi.MODE, defects: bool = indi.DEFECTS,
+                 drop_at: Optional[float] = None):
         """`shared` (fase 5, enjambre): {"world", "grid", "searcher", "start", "id", "agl"} para que varios drones
         compartan el mundo y la creencia de la búsqueda (se comunican). Cada uno tiene su física, sensores,
         filtro, mapa, control y misión."""
@@ -120,7 +121,8 @@ class Simulation:
                        "goal_kind": self.world.goal_kind, "mode": mode, "rain": rain,
                        "motion": self.world.motion.kind if self.world.motion else "fija", "map_mode": map_mode,
                        "search": search, "localization": "vio" if self.world.level == "almacen" else "gps",
-                       "pilot": pilot, "physics": physics, "ram": ram, "payload": payload}
+                       "pilot": pilot, "physics": physics, "ram": ram, "payload": payload, "indi": indi,
+                       "defects": bool(defects), "drop_at": drop_at}
         self.mode = mode
         self.collision_prevention = collision_prevention
         yaw = random.Random(seed + 101 * self.id).uniform(-math.pi, math.pi)
@@ -143,6 +145,8 @@ class Simulation:
         self.drone.drag_mult = RAIN[rain]["drag"] * (dyn_rand or {}).get("drag", 1.0)
         self.wind = Wind(wind_speed, wind_dir, gusts, seed, self.world)
         self.sensors = Sensors(self.prof, noise, seed + 1 + 1000 * self.id, rain)
+        # INDI y defectos del dron real (dron/indi.py)
+        self._setup_indi(indi, defects, drop_at, payload, profile, seed)
         # en interior no hay GPS: odometría visual-inercial (VIO), precisa a corto plazo y con deriva
         self.localization = "vio" if self.world.level == "almacen" else "gps"
         self.sensors.vio = self.localization == "vio"
@@ -224,6 +228,40 @@ class Simulation:
         self._map_sent_t = -9.0
         self._depth_pts = None
 
+    def _setup_indi(self, mode, defects, drop_at, payload, profile, seed):
+        _indi = indi
+        mode = _indi.check(mode)
+        rate = mode in ("rate", "ambos")
+        if rate and self.physics != "6dof":
+            raise ValueError("El INDI en velocidad angular necesita la física de 4 motores")
+        if drop_at is not None and payload <= 0:
+            raise ValueError("drop_at necesita carga útil (payload > 0)")
+        if self.physics == "6dof" and (defects or rate):
+            self.drone.configure(_indi.make_defects(seed) if defects else None, rate, seed)
+        if defects:
+            self.sensors.acc_vib = _indi.ACC_VIB
+        self.indi_acc = _indi.AccelINDI(DT) if mode in ("acc", "ambos") else None
+        self.drop_at, self.dropped = drop_at, False
+        self.base_prof = PROFILES[profile]
+        self.hte = _indi.HoverThrustEstimator(DT, self.drone.prof.mass) \
+            if drop_at is not None and self.physics == "6dof" else None
+        self._acc_meas = np.zeros(3)
+
+    def _thrust_acc(self):
+        """Empuje aplicado por kilo (lo que cree el autopiloto, con la telemetría de RPM), en ejes del mundo."""
+        d = self.drone
+        if self.physics == "6dof":
+            return (sum(d.f) / d.m_ctrl) * d.z_body
+        return d.thrust * d.z_body
+
+    def _drop(self):
+        """La carga útil cae: menos masa e inercia reales (el empuje máximo en newtons no cambia)."""
+        d, b = self.drone, self.base_prof
+        f_max = d.prof.twr * d.prof.mass
+        d.prof = dataclasses.replace(d.prof, mass=b.mass, twr=f_max / b.mass, inertia=b.inertia,
+                                     hover_power_w=b.hover_power_w)
+        self.dropped = True
+
     @property
     def done(self) -> bool:
         return self.status != "flying"
@@ -249,7 +287,13 @@ class Simulation:
                 return
             self.status, self.cause = "crash", d.crashed
             return
-        est.predict(self.sensors.imu(d.a, DT), DT)
+        self._acc_meas = self.sensors.imu(d.a, DT)
+        est.predict(self._acc_meas, DT)
+        if self.drop_at is not None and not self.dropped and self.t >= self.drop_at and not d.on_ground:
+            self._drop()
+        if self.hte is not None:   # estimador del empuje de estacionario (PX4): aprende la masa
+            am = float(self._acc_meas[2] - est.x[8])
+            d.m_ctrl = self.hte.update(sum(d.f) * float(d.z_body[2]), am, d.on_ground)
         m = self.mission
         r = self.sensors.read(self.t, d.p, d.v, d.yaw, self.world, (m.pad[0], m.pad[1], m.pad_z))
         if self.evader:
@@ -393,6 +437,13 @@ class Simulation:
         horiz = math.hypot(est.v[0], est.v[1])
         self.ctrl.dive = RACE_DIVE if m.mode == "carrera" and m.phase in ("carrera", "persecución") and horiz > 3.0 \
             else 1.0
+        if self.indi_acc is not None:
+            if d.on_ground:      # posado (detector de aterrizaje): el suelo no es una perturbación
+                self.indi_acc.reset()
+                self.ctrl.indi_d = np.zeros(3)
+            else:
+                self.ctrl.indi_d = self.indi_acc.update(self._acc_meas - est.x[6:9], self._thrust_acc(),
+                                                        self.ctrl.drag_model(est.v))
         t_vec = self.ctrl.update(est.p.copy(), est.v.copy(), p_ref, v_ref, a_ref, DT, rays)
         d.cmd_z = t_vec / np.linalg.norm(t_vec)
         d.cmd_thrust = float(t_vec @ d.z_body)

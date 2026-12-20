@@ -21,7 +21,7 @@ sensores con ruido → estimación (Kalman) → [mapa] → misión → planifica
 | Estimación | `dron/estimator.py` | Filtro de Kalman de 9 estados con puertas de innovación; en interior se alimenta de **odometría visual-inercial (VIO)** en lugar de GPS | EKF2 de PX4; Intel T265 / VINS-Mono |
 | Ajuste | `dron/tuning.py`, `eval/tune.py` | Parámetros de seguridad y velocidad **por dron**, ajustados automáticamente (búsqueda aleatoria + refinamiento, validados en semillas nuevas) | Ajuste por aparato de PX4 |
 | Planificación | `dron/planning.py` | Campo de distancias + **A\*** + estirado de cuerda + Chaikin + perfil de velocidad óptimo en tiempo; al replanificar **cose** la trayectoria nueva a la actual; funciona igual con el mundo conocido o con el mapa aprendido | Voxblox/FIESTA (ESDF), Theta*, TOPP, Fast-Planner/EGO-Planner |
-| Control | `dron/control.py` | Cascada posición → velocidad (PID) → aceleración → inclinación y empuje; **Collision Prevention** con telémetros, cámara frontal en 72 sectores y visión inferior | `mc_pos_control` y CollisionPrevention de PX4 |
+| Control | `dron/control.py`, `dron/indi.py` | Cascada posición → velocidad (PID) → aceleración → inclinación y empuje, con **INDI en aceleración** (la fuerza externa se mide con el acelerómetro); **Collision Prevention** con telémetros, cámara frontal en 72 sectores y visión inferior | `mc_pos_control` y CollisionPrevention de PX4; INDI en cascada (Smeur et al., TU Delft 2018) |
 | Objetivo móvil | `dron/target.py` | Vehículo que recorre el terreno (suave, medio, rápido, variable) o que **huye** del dron y se esconde (fase 4); **filtro de Kalman de velocidad constante** para seguirlo; **punto de intercepción** | Seguimiento de blancos y guiado con adelanto (lead pursuit); persecución-evasión |
 | Búsqueda | `dron/search.py` | (fase 3) Zona de búsqueda, cámara de detección con cono, oclusión y falsas alarmas; **creencia bayesiana** en rejilla; estrategias **barrido** (boustrophedon), **fronteras** (FUEL) y **bayesiana**; confirmación de detecciones. (fase 4) Creencia de un blanco móvil que se difunde. (fase 5) Reparto por **Voronoi** + subasta voraz | Teoría de búsqueda de Koopman, IAMSAR; FUEL (Zhou et al. 2021); Cortés et al. 2004 |
 | Enjambre | `dron/swarm.py` | (fase 5) 2-4 drones completos que comparten la creencia; capas de altura y evitación reactiva entre ellos | Cobertura con Voronoi, CBBA (versión voraz), reciprocidad de ORCA |
@@ -491,6 +491,21 @@ Bitácora completa, con todo lo medido, en `docs/HITOS.md`. Resumen:
   (MPC_JERK_MAX); prealimentación del arrastre (`control.DRAG_FF`) y del giro (`dynamics.TILT_FF`): −2 a −10 % en
   carrera y círculo con 3 veces menos error.
 
+## 3l. INDI en aceleración (20-12-2026)
+
+Detalle y tablas en `docs/HITOS.md`, hito 24; fuentes en `docs/INVESTIGACION.md`. Resumen:
+- **INDI en aceleración por defecto** (`dron/indi.py`, `DRON_INDI=no` lo quita): el acelerómetro mide la fuerza externa
+  que el modelo no explica (viento, ráfagas, masa, motores) y el control de posición la resta; la prealimentación del
+  arrastre se mantiene (híbrido). Va por encima de PX4: puede ir al dron real. Con viento 8 m/s y ráfagas, el error en
+  estacionario baja de 0,31 a 0,04 m y aterriza a 0,08 m de la plataforma en vez de 0,20 m; al soltar 2 kg sube 0,19 m
+  en vez de 0,52. Igual en calma, carrera, bosque y almacén, también en Mini, PX4 y Matrice (60 semillas por caso;
+  el PX4 con viento, −2,8 %). No sube el límite de viento del X650.
+- El Matrice choca en el almacén 5-7 de 60 veces, con y sin INDI (las tablas de 3 vuelos decían 100 %). Pendiente.
+- **INDI en velocidad angular** (`rate`): solo mejora el rumbo con un motor dañado; no se adopta (PX4 no lo trae).
+- **Para medir con honestidad** hacen falta los defectos del dron real (`defects=True`): sin ellos, el simulador es
+  perfecto y no hay nada que corregir. Y con 30 semillas en el bosque denso el ruido parece un efecto (lección: 60).
+- `drop_at=t` suelta la carga útil; el estimador de masa de PX4 se modela como medida directa (empuje / (a + g)).
+
 ## 4. Resultados
 
 Ver `eval/resultados.md` (3 drones × 20 escenarios: viento, ruido, terrenos, metas, lluvia, densidad, carrera,
@@ -545,7 +560,7 @@ desconocido). Con los parámetros ajustados por dron y las trayectorias cosidas 
 
 ## 6. Estado actual y cómo continuar (para un chat nuevo)
 
-**Estado:** fases 1 a 6 terminadas (de la 2 faltan las B-splines; de la 6, el puente a PX4 SITL). Después, mapas
+**Estado (20-12-2026):** INDI en aceleración por defecto (lección 3l); 65 tests. Antes: fases 1 a 6 terminadas (de la 2 faltan las B-splines; de la 6, el puente a PX4 SITL). Después, mapas
 densos (bosque de densidad máxima, almacén interior sin GPS con VIO), trayectorias cosidas al replanificar y ajuste
 automático de parámetros por dron (lección 3e) y pilotos elegibles (3i). 40 tests en verde. Resultados en la sección 4. Repositorio privado: https://github.com/Sergio-Osorio09/dron-autonomo (`main`).
 Comandos en `CLAUDE.md` (tests, servidor, las tres evaluaciones con `--jobs` y el banco de pruebas).

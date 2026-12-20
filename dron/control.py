@@ -71,6 +71,11 @@ class PositionController:
         self.clear_ahead = 0.0   # m que el dron VE libres hasta la meta (sprint de carrera): amplían el límite global
         self.dive = 1.0          # factor sobre la bajada máxima (carrera: picado en diagonal hacia la meta)
         self.ram = None          # embestida (mission.RAM): (inclinación máxima en rad, velocidad máxima) o None
+        self.indi_d = None       # INDI en aceleración (dron/indi.py): fuerza externa por kilo MEDIDA, o None
+
+    def drag_model(self, v):
+        """Arrastre que conoce el modelo a la velocidad v (m/s², lo que prealimenta DRAG_FF)."""
+        return -DRAG_FF * self.prof.drag * float(np.linalg.norm(v)) * np.asarray(v)
 
     def reset(self):
         self.integ[:] = 0.0
@@ -100,6 +105,10 @@ class PositionController:
         lim = np.array([G * math.tan(prof.tilt_max)] * 2 + [G * 0.5])
         self.integ = np.clip(self.integ, -lim / np.maximum(self.ki, 1e-6), lim / np.maximum(self.ki, 1e-6))
         a_sp = a_ref + self.kv * e + self.ki * self.integ - self.kd * self.dv
+        if self.indi_d is not None:
+            # INDI en aceleración (híbrido, dron/indi.py): la fuerza externa que el modelo no explica (viento, masa,
+            # motores) se mide y se resta; el arrastre del modelo se sigue prealimentando
+            a_sp = a_sp - self.indi_d
         if DRAG_FF:
             a_sp = a_sp + DRAG_FF * prof.drag * float(np.linalg.norm(v_sp)) * v_sp
         # aceleración -> vector de empuje, con límite de inclinación y prioridad vertical

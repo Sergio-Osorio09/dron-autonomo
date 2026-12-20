@@ -447,3 +447,88 @@ búsqueda y rescate:
 **Pendiente de la fase 1, baja prioridad:** pérdida de empuje de las hélices con la velocidad y arrastre lineal de los
 rotores (Faessler et al. 2018). Importan sobre todo a alta velocidad (carrera, congelada); el rescate vuela despacio.
 La prealimentación del arrastre del control (hito 18) ya cubre buena parte.
+
+## Hito 24 · INDI en aceleración: el dron mide el viento en lugar de adivinarlo (20-12-2026)
+
+Origen: la investigación de `docs/INVESTIGACION.md` (Sun et al., UZH, T-RO 2022: un lazo interno INDI reduce el error
+más de un 78 %; NMPC no gana a la planitud diferencial con trayectorias factibles). Código: `dron/indi.py`; prueba de
+maniobras `eval/indi.py`; tests `tests/test_indi.py`.
+
+**Qué se hizo**
+- **INDI en aceleración** (`indi="acc"`, POR DEFECTO; `DRON_INDI=no` lo quita): el acelerómetro mide la fuerza externa
+  por kilo (d = LPF(a medida) − LPF(empuje/masa − g − arrastre del modelo), Butterworth de 2º orden a 4 Hz en las dos
+  señales) y el control de posición la resta. Híbrido con el modelo: la prealimentación del arrastre se mantiene y el
+  INDI solo corrige lo que el modelo no sabe (sin esto, siguiendo un círculo sin viento iba peor: 0,18 frente a 0,14 m,
+  por el retraso del filtro al girar). Corre por encima de PX4: puede ir tal cual al dron real (offboard).
+- **INDI en velocidad angular** (`indi="rate"`, en lugar del PID de mc_rate_control; `"ambos"`: los dos). PX4 no lo
+  trae: solo para medir cuánto nos perdemos. Fallo encontrado: posado, el incremento se acumulaba sin freno (motores
+  a 0 y al máximo, no despegaba); como en Paparazzi, ahora empieza en el aire.
+- **Defectos del dron real** (`defects=True`, DRON_DEFECTS=1; no por defecto): motores ±4 %, centro de gravedad hasta
+  2,5 cm, giróscopo con ruido y filtros de PX4 (40 Hz; derivada 30 Hz), vibración del acelerómetro 0,3 m/s² y error de
+  actitud 0,5° (todo ESTIMADO). Sin ellos el dron simulado es perfecto y el INDI no tiene nada que corregir.
+- **Carga que se suelta** (`drop_at=t`) y **estimador de la masa** (mc_hover_thrust_estimator de PX4): masa = empuje
+  vertical aplicado / (aceleración vertical + g), τ 2 s. Una primera versión comparaba lo pedido con lo medido y, con el
+  INDI corrigiendo, no aprendía nunca la masa nueva (se quedaba en 5,6 kg con 3,65 de verdad).
+
+**Medido: maniobras** (`eval/indi.py`, X650 con defectos y autotune, 20 semillas, estado real):
+
+| Maniobra | PX4 (PID + prealimentación) | INDI en aceleración | INDI en velocidad angular |
+|---|---|---|---|
+| Estacionario 30 s, viento 8 m/s + ráfagas 1: error RMS · máx | 0,31 · 0,72 m | **0,04 · 0,11 m** | 0,31 · 0,72 m |
+| Estacionario, viento 6 m/s + ráfagas 2 (racha 13,2: hoy no despega) | 0,26 · 0,63 m | **0,03 · 0,08 m** | 0,26 · 0,62 m |
+| Círculo 8 m a 6 m/s con viento 4 m/s: RMS · máx | 0,31 · 0,51 m | **0,14 · 0,17 m** | 0,31 · 0,51 m |
+| Soltar 2 kg en estacionario sin viento: sube · vuelve a < 0,3 m | 0,52 m · 2,2 s | **0,19 m · 0,3 s** | 0,52 m · 2,2 s |
+| Soltar 2 kg con viento 8 m/s + ráfagas 1 | 0,51 m · 8,1 s | **0,32 m · 3,2 s** | 0,56 m · 8,2 s |
+| Hélice dañada (−15 %) sin viento: rumbo máx | 1,2° | 1,2° | **0,04°** |
+
+Ningún choque en ninguna. El INDI en velocidad angular solo mejora el rumbo cuando un motor empuja distinto (la guiñada
+es el eje débil): el PID de PX4 con su integrador ya corrige los pares constantes y la posición no cambia. Los dos a la
+vez ("ambos") no suman: en la suelta de carga van peor que el de aceleración solo y en una misión con viento hubo un
+choque (1/30). **No se adopta** el de velocidad angular.
+
+**Medido: misiones** (`eval/bench.py`, X650 con defectos, aterrizar, mixto, 30 semillas; DRON_WIND_CHECK=0 para volar
+por encima del límite):
+
+| Escenario | PX4: éxito · tiempo · distancia a la plataforma | INDI en aceleración |
+|---|---|---|
+| Viento 8 + ráfagas 1 | 30/30 · 21,4 s · 0,20 m (peor 0,45) | 30/30 · **19,9 s · 0,08 m (peor 0,21)** |
+| Viento 6 + ráfagas 2 (no despegaría) | 30/30 · 22,1 s · 0,24 m (peor 0,60) | 30/30 · **20,2 s · 0,09 m (peor 0,15)** |
+| Viento 10 + ráfagas 1 (no despegaría) | 29/30 · 24,0 s · 0,29 m | 29/30 · **20,2 s · 0,09 m** |
+| Viento 8 + ráfagas 2 (racha 17,6) | 26/30 (2 choques, 2 fuera) · 25,0 s | 28/30 (2 choques) · 21,0 s |
+| Calma | 30/30 · 19,8 s · 0,06 m | 30/30 · 19,8 s · 0,08 m |
+| Carrera | 30/30 · 9,8 s | 30/30 · 9,9 s |
+| Bosque de densidad máxima, mapa desconocido, viento 5 (60 semillas nuevas) | 60/60 · 32,9 s · 0,14 m | 60/60 · 33,2 s · **0,09 m** |
+| Almacén de pasillos de 2,4 m, mapa desconocido (60 semillas nuevas) | 35/60 · 56,2 s | 36/60 · 53,9 s |
+
+Con 30 semillas el bosque parecía un 8 % más lento con el INDI (17 vuelos peor y 8 mejor); con 60 semillas nuevas,
+igual (27 mejor, 26 peor): era ruido. Un vuelo lento se debía a que el dron se metió en un hueco entre árboles donde
+Collision Prevention no le dejaba avanzar, no al INDI. No hay que fiarse de 30 vuelos en el bosque.
+
+**Decisión:** INDI en aceleración por defecto (cumple lo acordado: mejora con ráfagas y con carga, sin más choques ni
+empeorar en calma). Aterriza 2-3 veces más cerca de la plataforma con viento y un 7-16 % antes. **El límite de viento
+del X650 (13 m/s de racha) no se sube**: con rachas de 17,6 m/s choca igual contra obstáculos (2/30 con y sin INDI).
+
+**Confirmación en los otros drones** (`eval/bench.py`, 60 semillas por caso, comparación por pares con la misma
+semilla; sin defectos, como la evaluación principal). La evaluación principal (3 vuelos por casilla) daba el almacén
+peor con INDI (100 → 67 %) y el tiempo medio +4 %: era ruido.
+
+| Caso | Mini | PX4 | Matrice |
+|---|---|---|---|
+| Almacén estrecho, mapa desconocido | 58 → 59/60, −0,7 % | 57 → 58/60, igual | 45 → 49/60 (choques 7 → 6), +5 % (p 0,41) |
+| Almacén, mapa conocido | 60/60, igual | 60/60, igual | 55 → 53/60 (choques 5 → 7), igual |
+| Calma (colinas, viento 4) | 60/60, +0,4 % | 60/60, **−1,0 %** (p 0,03) | 60/60, igual |
+| Carrera, objetivo variable | 60/60, +1,3 % (p 0,21) | 60/60, igual | 60/60, +2,9 % (p 0,49) |
+| Viento 6 m/s + ráfagas | 60/60, −0,9 % | 60/60, **−2,8 %** (p < 0,01) | 60/60, igual |
+
+Ninguna diferencia significativa en contra (intervalos de Wilson solapados; prueba de los signos p > 0,05); a favor,
+el PX4 con viento y en calma. **El INDI en aceleración se queda por defecto en todos los drones.**
+Hallazgo aparte: **el Matrice choca en el almacén** (5-7 de 60 con mapa conocido, 6-7 con el estrecho), con y sin
+INDI. Con 3 vuelos por casilla parecía 100 %. Pendiente.
+
+**Lo que queda:**
+- Todo se ha medido con el estado real del dron en las maniobras y con el filtro de Kalman en las misiones, pero el
+  acelerómetro del simulador da la aceleración ya en ejes del mundo (con ruido, vibración y error de actitud). En el
+  dron real hay que comprobar la vibración de verdad (registros ULog) antes de fiarse: es lo que más le afecta.
+- Las ganancias entrenadas (autotune, CMA-ES) se ajustaron sin INDI; reentrenar con él en la fase 8 del plan de rescate.
+- El X650 en el almacén más estrecho (pasillos de 2,4 m, mapa desconocido) solo llega en un 58-80 % de los vuelos (se
+  agota el tiempo): ya pasaba antes; es lo que resolverá el dron de interiores del plan.
