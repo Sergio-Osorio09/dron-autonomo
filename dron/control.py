@@ -39,7 +39,13 @@ def cp_reaction(prof: Profile, P: dict) -> float:
     """Tiempo de reacción de Collision Prevention: el ajustado, pero nunca menos de lo que tarda la frenada en llegar
     a su aceleración (rampa limitada por el tirón: a/jerk, la mitad en recorrido). Con 0,1 s y frenando al 90 %,
     el Matrice (4 m/s², tirón 5 m/s³) se metía en la copa de un árbol persiguiendo a 4 m/s."""
-    return max(P["cp_react"], 0.5 * P["cp_acc"] * prof.acc_hor / prof.jerk)
+    return max(P["cp_react"], 0.5 * cp_accel(prof, P) / prof.jerk)
+
+
+def cp_accel(prof: Profile, P: dict) -> float:
+    """Deceleración con la que frena Collision Prevention: una fracción de la aceleración de misión (MPC_ACC_HOR,
+    que tuning.m_acc puede subir hasta MPC_ACC_HOR_MAX)."""
+    return P["cp_acc"] * prof.acc_hor * P.get("m_acc", 1.0)
 
 
 def cp_speed_limit(prof: Profile, reach: float, P=None) -> float:
@@ -47,7 +53,7 @@ def cp_speed_limit(prof: Profile, reach: float, P=None) -> float:
     cumple v = √(2·a·(reach − radio − margen − reacción·v)), con a = CP_ACC_FACTOR · aceleración. El planificador usa
     este mismo límite; si planificara más rápido, el dron se quedaría atrás de la referencia y replanificaría."""
     P = P or tuning.params(prof.key)
-    a = P["cp_acc"] * prof.acc_hor
+    a = cp_accel(prof, P)
     room = max(reach - prof.radius - P["cp_margin"], 0.5)
     react = cp_reaction(prof, P)
     return -a * react + math.sqrt((a * react) ** 2 + 2 * a * room)
@@ -146,7 +152,7 @@ def collision_prevention(v_sp, a_ref, rays, prof, v_now=None, clear_ahead: float
     P = P or tuning.params(prof.key)
     cp_margin, cp_react = P["cp_margin"], cp_reaction(prof, P)
     d_safe = prof.radius + cp_margin + cp_react * speed
-    acc = P["cp_acc"] * prof.acc_hor  # frenada prudente: el dron tarda en responder (inercia de actitud y control)
+    acc = cp_accel(prof, P)  # frenada prudente: el dron tarda en responder (inercia de actitud y control)
     reach = max((r["dist"] for r in rays), default=prof.sensor_range)  # alcance efectivo (menor con lluvia)
     # poder frenar dentro de lo que se ve; en el sprint de carrera (clear_ahead = inf) no hay límite global: el
     # pasillo hasta la meta se ve libre y la meta se cruza. Cada rayo sigue limitando hacia su obstáculo

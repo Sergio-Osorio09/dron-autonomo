@@ -5,7 +5,8 @@ hicieron chocar al Matrice, que es más pesado y más rápido. El resultado va a
 
 Qué se ajusta (hoy son valores prudentes elegidos a mano):
   los de dron/tuning.py: cp_acc, cp_margin, cp_react (Collision Prevention), margin y sigma_k (holgura del
-  planificador), sense (velocidad máxima según el alcance de los sensores) y cruise (factor de crucero).
+  planificador), sense (velocidad máxima según el alcance de los sensores), cruise (factor de crucero) y m_acc y
+  m_jerk (aceleración y tirón de la misión, hasta los máximos de PX4).
 
 Puntuación de un vuelo: éxito → 1 − tiempo/150 (más rápido, más puntos); choque → −3 (un choque pesa más que tres
 éxitos); fuera de la plataforma o sin tiempo → 0. Método: búsqueda aleatoria + refinamiento local alrededor del
@@ -27,7 +28,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dron.tuning import FACTORY as DEFAULTS  # noqa: E402
 RANGES = {"cp_acc": (0.35, 0.9), "cp_margin": (0.4, 1.1), "cp_react": (0.1, 0.5), "margin": (0.35, 0.8),
-          "sigma_k": (1.0, 3.0), "sense": (0.3, 2.0), "cruise": (0.8, 1.8)}
+          "sigma_k": (1.0, 3.0), "sense": (0.3, 2.0), "cruise": (0.8, 2.2), "m_acc": (1.0, 1.67), "m_jerk": (1.0, 2.0)}
+# (cruise hasta 2,2: el X650 cruza a 5 m/s de fábrica y llega a 12; el 90 % de la máxima lo limita igualmente)
 SCENARIOS = [dict(level="bosque", density="máxima", wind_speed=4, gusts=1),
              dict(level="almacen"),
              dict(level="almacen", density="máxima"),

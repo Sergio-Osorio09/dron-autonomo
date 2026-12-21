@@ -195,7 +195,9 @@ class Mission:
         self.range = rng
         # el algoritmo que pilota (pilots.py) y sus parámetros de seguridad y velocidad (tuning.py)
         self.pilot = pilots.get(pilot)
-        self.P = tuning.params(prof.key, tuned=self.pilot.tuned)
+        # (un piloto con tuned=True usa los ajustados salvo con DRON_TUNED=0; con False, siempre los de fábrica. Antes
+        # se pasaba True tal cual y DRON_TUNED=0 no hacía nada con el piloto clásico)
+        self.P = tuning.params(prof.key, tuned=None if self.pilot.tuned else False)
         self.all_out = ALL_OUT and self.pilot.all_out
         # (no contra el que huye: esquiva, y lanzarse sin frenar junto a obstáculos le costaba choques al Matrice:
         # 30 persecuciones, 2 → 5 choques, sin capturarlo antes)
@@ -211,11 +213,19 @@ class Mission:
         if mode == "carrera":            # entrenados para la carrera (eval/evolve.py): márgenes, velocidad, ganancias
             for k, val in pilots.race_params(self.pilot, prof.key).items():
                 (self.gains if k in self.gains else self.P)[k] = val
+        if mode == "carrera":            # la carrera tiene su propia aceleración y tirón (acc_k, JERK_RACE, entrenados)
+            self.P["m_acc"] = self.P["m_jerk"] = 1.0
+        # aceleración y tirón de la misión (tuning.m_acc y m_jerk): como subir MPC_ACC_HOR hasta MPC_ACC_HOR_MAX y
+        # MPC_JERK_AUTO hasta MPC_JERK_MAX en PX4. Con los de fábrica (3 m/s², 4 m/s³), en un tramo de 50 m acelerar
+        # y frenar se comían la mitad del recorrido: el X650 pedía de media 4,3 m/s con un crucero de 10,4
+        self.a_mis = min(prof.acc_hor * self.P["m_acc"], max(prof.acc_max, prof.acc_hor))
+        self.jerk_mis = min(prof.jerk * self.P["m_jerk"], max(JERK_RACE, prof.jerk))
+        self.prof_mis = dataclasses.replace(prof, acc_hor=self.a_mis, jerk=self.jerk_mis)
         self.react_best, self.react_t, self.stuck_until, self.stuck_side = math.inf, 0.0, -1.0, 1.0
         self.esc_start, self.react_arrived = -1.0, False
         # (Se probó a planificar con el límite más prudente de Collision Prevention, control.cp_speed_limit: bajan
         # algo las replanificaciones, 5,9 → 5,1 por vuelo, pero sube el tiempo 1-2 s y no mejora el éxito. Descartado.)
-        self.v_sense = math.sqrt(2 * prof.acc_hor * max(rng - prof.radius - self.P["sense"], 1.0)) * self.P["vs_k"]
+        self.v_sense = math.sqrt(2 * self.a_mis * max(rng - prof.radius - self.P["sense"], 1.0)) * self.P["vs_k"]
 
     def _track(self, t):
         """Posición y velocidad predichas del objetivo en t. Al que huye no se le extrapola más de 1,5 s desde la
@@ -483,7 +493,7 @@ class Mission:
                 return False
             self.traj, self.t0 = new, t
             return True
-        prof = self.prof
+        prof = self.prof_mis
         if self.mode == "carrera":
             v = end = self._race_v()
             # aceleración de la carrera: la del planificador por acc_k (entrenado), sin pasar del 90 % de la física

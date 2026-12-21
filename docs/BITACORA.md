@@ -18,6 +18,30 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-20 (noche) · El X650 vuela un 16-23 % más rápido: no estaba ajustado
+
+**Hecho:**
+- El usuario vio en el simulador que el X650 iba lento (~3 m/s de un dron de 12). Causa: nunca se le había ajustado
+  (`dron/tuning.py` solo tenía el Mini, el PX4 y el Matrice) y la aceleración y el tirón de misión de fábrica no le
+  dejaban pasar de 4 m/s en tramos cortos.
+- `tuning.py`: parámetros nuevos `m_acc` y `m_jerk` (aceleración y tirón de misión, hasta los máximos de PX4; los usan
+  el planificador, el límite de los sensores y Collision Prevention) y la entrada del X650. `eval/tune.py` los ajusta.
+- Corregido: `DRON_TUNED=0` no hacía nada con el piloto clásico. Nuevo: `DRON_TUNING='{"x650": {...}}'` para comparar
+  variantes con `eval/bench.py`.
+
+**Medido** (60 semillas por caso, fábrica → ajustado; tabla en `docs/HITOS.md`, hito 25): −16 a −23 % de tiempo en
+interfaz, viento, bosque, ciudad, defectos, almacén y almacén estrecho; mismos choques (1 → 1, en el estrecho); la
+carrera no cambia (tiene sus valores entrenados).
+
+**Decidido:** se adopta, con los márgenes del planificador de fábrica: los del ajuste (más finos) añadían 2 choques a
+1-4 m/s en pasillos. Volver además a la frenada de fábrica de Collision Prevention era peor (más atascos y choques).
+
+**Pendiente:** aterrizar (15 % del vuelo, bajada a 1,5 m/s de PX4) y despegar (6 %) son ahora lo más lento;
+reentrenar clásico e híbrido con el X650 ajustado; lo de antes (vuelta a casa con batería baja, atascos en el bosque,
+choques del Matrice en el almacén, fase 2).
+
+**Dónde:** `dron/tuning.py`, `dron/mission.py`, `dron/control.py`, `eval/tune.py`, `eval/ajuste_x650.json`, hito 25.
+
 ## 2026-12-20 (tarde) · Experimento INDI: el de aceleración se adopta, el de velocidad angular no
 
 **Hecho:**

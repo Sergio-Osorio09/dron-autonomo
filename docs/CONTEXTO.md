@@ -246,6 +246,11 @@ Todos están en `dron/params.py`, con fuente:
    añadir choques. Lo que aprende: frenar más fuerte (90 % de la aceleración en vez del 50 %), menos margen de
    reacción y de seguridad, más velocidad de crucero. Con margen de planificación ≥ 0,72 m, en cambio, chocaba más:
    en pasillos estrechos se quedaba sin camino.
+   **El X650** (el que se entrena) llegó después y voló con los de fábrica hasta el 20-12-2026 (hito 25): iba a 3 m/s
+   de media. Su ajuste necesitó, además, la aceleración y el tirón de misión (`m_acc`, `m_jerk`: hasta los máximos de
+   PX4); solo con más crucero pedía 10 m/s y seguía yendo a 3,4. Resultado: −16 a −23 % de tiempo en 8 casos (60
+   semillas), sin choques nuevos, con los márgenes del planificador de fábrica (los recortados del ajuste añadían 2
+   choques en pasillos).
 7. **Lo que el ajuste no vio, hay que protegerlo aparte.** Regresiones en escenarios que no estaban en el ajuste,
    halladas con el banco de pruebas (40 semillas): (a) buscando, el Matrice iba a 17 m/s a los puntos de búsqueda;
    ahora la búsqueda vuela a la velocidad de crucero de fábrica (el detector necesita tiempo para ver);
@@ -560,7 +565,7 @@ desconocido). Con los parámetros ajustados por dron y las trayectorias cosidas 
 
 ## 6. Estado actual y cómo continuar (para un chat nuevo)
 
-**Estado (20-12-2026):** INDI en aceleración por defecto (lección 3l); 65 tests. Antes: fases 1 a 6 terminadas (de la 2 faltan las B-splines; de la 6, el puente a PX4 SITL). Después, mapas
+**Estado (20-12-2026):** INDI en aceleración por defecto (lección 3l); X650 ajustado (hito 25: −16 a −23 % de tiempo); 65 tests. Antes: fases 1 a 6 terminadas (de la 2 faltan las B-splines; de la 6, el puente a PX4 SITL). Después, mapas
 densos (bosque de densidad máxima, almacén interior sin GPS con VIO), trayectorias cosidas al replanificar y ajuste
 automático de parámetros por dron (lección 3e) y pilotos elegibles (3i). 40 tests en verde. Resultados en la sección 4. Repositorio privado: https://github.com/Sergio-Osorio09/dron-autonomo (`main`).
 Comandos en `CLAUDE.md` (tests, servidor, las tres evaluaciones con `--jobs` y el banco de pruebas).

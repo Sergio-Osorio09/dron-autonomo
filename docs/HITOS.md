@@ -532,3 +532,53 @@ INDI. Con 3 vuelos por casilla parecía 100 %. Pendiente.
 - Las ganancias entrenadas (autotune, CMA-ES) se ajustaron sin INDI; reentrenar con él en la fase 8 del plan de rescate.
 - El X650 en el almacén más estrecho (pasillos de 2,4 m, mapa desconocido) solo llega en un 58-80 % de los vuelos (se
   agota el tiempo): ya pasaba antes; es lo que resolverá el dron de interiores del plan.
+
+## Hito 25 · El X650 no estaba ajustado: −16 a −23 % de tiempo sin choques nuevos (20-12-2026)
+
+Origen: viendo el simulador, el X650 iba "demasiado lento": 62 m en 19,6 s, a ~3 m/s de un dron de 12 m/s. Perfil de
+12 vuelos (colinas, mapa desconocido): el 77 % del tiempo es crucero, a 3,0 m/s de media (pedía 3,3; máximo 5,5).
+
+**Por qué**
+- **El X650 no tenía ajuste propio.** El Mini, el PX4 y el Matrice se ajustaron en septiembre (`dron/tuning.py`,
+  lección 3e-6); el X650, el dron que se entrena, llegó después y volaba con los de fábrica: crucero 5 m/s, frena al
+  50 % de la aceleración.
+- **Con el crucero ajustado no bastaba.** Un primer ajuste (solo los 7 parámetros de siempre, crucero hasta 2,2×)
+  daba 32,9 → 28,9 s; el dron pedía 10,4 m/s y seguía yendo a 3,4 de media: con la aceleración y el tirón de misión de
+  fábrica (MPC_ACC_HOR 3 m/s², MPC_JERK_AUTO 4 m/s³) acelerar y frenar se comía la mitad de un tramo de 50 m.
+- **Fallo encontrado:** `DRON_TUNED=0` no hacía nada con el piloto clásico (pasaba `tuned=True` y forzaba los
+  ajustados): las comparaciones "fábrica frente a ajustado" daban lo mismo al decimal. Corregido en `mission.py`.
+
+**Qué se hizo**
+- `tuning.py`: dos parámetros nuevos por dron, **m_acc** (aceleración de misión, hasta MPC_ACC_HOR_MAX) y **m_jerk**
+  (tirón, hasta MPC_JERK_MAX = 8). La usan el planificador, el límite de los sensores (`v_sense`) y Collision Prevention
+  (`control.cp_accel`), para que los tres frenen igual. La carrera no cambia (tiene los suyos, entrenados). En los demás
+  drones valen 1: sin cambios.
+- `eval/tune.py` ajusta también m_acc y m_jerk, y el crucero hasta 2,2×. Ajuste del X650: 36 configuraciones × 24
+  vuelos; validación en 60 semillas nuevas: 32,9 → 26,3 s, mismo éxito, 0 choques (`eval/ajuste_x650.json`).
+- `DRON_TUNING='{"x650": {...}}'` cambia parámetros desde fuera para comparar variantes en `eval/bench.py`.
+
+**Adoptado (X650):** crucero 10,7 m/s (antes 5), acelera y frena a 4,65 m/s² (antes 3), tirón 6,4 m/s³ (antes 4),
+Collision Prevention al 70 % (antes 50 %). Márgenes del planificador: **los de fábrica** (0,6 m + 2σ).
+
+**Medido** (`eval/bench.py`, 60 semillas por caso, X650, pareado por semilla; fábrica → ajustado):
+
+| caso | éxito | choques | tiempo (los dos llegan) | mejor / peor |
+|---|---|---|---|---|
+| como en la interfaz (colinas, desconocido, viento 4) | 60 → 60 | 0 → 0 | 22,3 → 18,4 s (−17 %) | 59 / 1 |
+| viento 8 m/s + ráfagas | 60 → 60 | 0 → 0 | 21,0 → 17,6 s (−16 %) | 60 / 0 |
+| bosque de densidad máxima, desconocido | 60 → 60 | 0 → 0 | 32,9 → 27,2 s (−17 %) | 55 / 5 |
+| ciudad densa, viento 6 | 60 → 60 | 0 → 0 | 24,0 → 20,2 s (−16 %) | 60 / 0 |
+| defectos del dron real, viento 8 | 60 → 60 | 0 → 0 | 22,9 → 19,1 s (−16 %) | 59 / 0 |
+| almacén | 59 → 59 | 0 → 0 | 39,9 → 31,8 s (−20 %) | 59 / 0 |
+| almacén estrecho | 57 → 56 | 1 → 1 | 44,0 → 33,8 s (−23 %) | 55 / 0 |
+| carrera | 60 → 60 | 0 → 0 | 11,6 → 11,6 s | — |
+
+**Lo que se descartó**
+- **Los márgenes del ajuste** (0,53 m + 1,8σ): el mismo tiempo, pero 1 choque más en el almacén estrecho y 1 con
+  defectos, los dos a 1-4 m/s en pasillos (en el de los defectos, la posición estimada iba 0,5 m desviada). El ajuste
+  con 24 vuelos no los veía: otra vez la lección 3e-7.
+- **Volver además a la frenada de fábrica de Collision Prevention** (50 %, 0,8 m): peor en todo (almacén estrecho
+  4 choques, almacén 35,5 s): frenando antes, se atasca más en los pasillos.
+
+**Lo que queda:** aterrizar se lleva el 15 % del vuelo (bajada a 1,5 m/s, MPC_Z_V_AUTO_DN, límite real) y el
+despegue el 6 %. El almacén estrecho sigue siendo justo para el X650 (56/60, 3 sin tiempo y 1 choque, igual que antes).
