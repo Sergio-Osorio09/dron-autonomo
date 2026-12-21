@@ -6,6 +6,11 @@ colinas, montañas o precipicios, con viento que se abriga tras los edificios, l
 aterriza sobre una plataforma en el suelo, en una azotea o en una cima, o, en **modo carrera**, cruza la meta lo más
 rápido posible.
 
+![El dron persigue a un vehículo que huye y se esconde (velocidad 3×)](docs/persecucion.gif)
+
+*Persecución a velocidad 3×: el vehículo huye y se esconde tras los obstáculos; el dron (un Holybro X650 simulado) solo lo
+localiza con su cámara, y lo alcanza a los 28,5 s.*
+
 **Fase 2:** el dron puede volar **sin conocer el mundo**. Con sus telémetros y una cámara de profundidad construye
 un mapa de ocupación 3D mientras vuela, planifica sobre él y replanifica cada vez que descubre un obstáculo.
 
