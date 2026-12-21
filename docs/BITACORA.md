@@ -18,6 +18,43 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (7) · Viento de cara de 12 m/s: inclinación contra el viento
+
+**Causa:** no era del piloto. El límite de 45° (`MPC_TILTMAX_AIR`, un parámetro de PX4) da en el modelo 12 m/s respecto al AIRE:
+con 12 m/s de cara, los dos pilotos iban a 45° y avanzaban a 0 hasta agotar el tiempo.
+
+**Hecho:** `PositionController.update` amplía el límite justo en la fuerza del viento que mide el INDI, hasta 55° y solo si sobra
+un 25 % de empuje (`DRON_WIND_TILT`, 0 lo quita; `DRON_WIND_TILT_MIN`). Sin INDI no actúa. 1 prueba nueva (80 en total, pasan).
+
+**Medido** (semillas nuevas, desde la 29000, mismos vuelos; llegan, antes → ahora; entre paréntesis los choques):
+
+| escenario | clásico | navrl_x650 |
+|---|---|---|
+| viento 12 | 106 (6) → 117 (2) de 120, −3,4 s | 96 (8) → 114 (0) de 120, −5,5 s |
+| viento 12, ciudad densa | 30 (3) → 34 (0) de 40 | 28 (4) → 33 (0) de 40 |
+| viento 12, carrera | 34 (2) → 38 (1) de 40 | 33 (2) → 37 (0) de 40 |
+| viento 12, carga de 1 kg | 30 (5) → 29 (7) de 40 | 25 (8) → 24 (8) de 40 |
+| viento 12, carga de 2,5 kg | 0 → 0 de 40 (agota el tiempo) | no probado |
+| viento 10 | 60 → 60 de 60, −1,9 s | 56 (1) → 60 (0) de 60, −1,3 s |
+| viento 8 con rachas; con defectos; interfaz | todos llegan, −0,1 a −0,4 s | todos llegan, +0,1 a −0,3 s |
+| persecución, viento 8 | 27 (3) → 29 (1) de 30 | 24 (2) → 25 (2) de 30 |
+
+- Híbrido, viento 12: 49 (5) → 59 (1) de 60. En calma y en el almacén, los mismos tiempos. PX4, Mini y Matrice con viento: 40 de 40.
+- Con `DRON_TUNED=0` y viento 12 (30 semillas): clásico 25 → 29, red 24 → 28.
+- Red y clásico con viento 12, ya sin diferencia significativa: 114 y 117 de 120 (p = 0,38).
+
+**Probado y descartado:** tope de 60° (igual que 55°) y subir de 6 a 10 o 14 m/s² la fuerza medida que acepta el INDI (igual).
+
+**Decidido:** se queda por defecto. El piloto por defecto no se cambia: lo decide el usuario.
+
+**Pendiente:**
+- **La carga no cuenta en la comprobación de viento del despegue** (`gust_max` es 13 m/s con cualquier peso): con 12 m/s y 2,5 kg
+  despega y no llega nunca; con 1 kg falla uno de cada tres vuelos. El límite debería bajar con el empuje que sobra.
+- El arrastre del X650 sale de sus 12 m/s de `v_max`, que es un límite de software de PX4 y no una medida: puede que el dron real
+  aguante mejor el viento. Cambiarlo obliga a repetir el ajuste, el autotune y el entrenamiento de la red.
+- Sobre las azoteas el modelo acelera el aire un 25 % (15-16 m/s): ahí tampoco bastan 55°. Son los atascos que quedan (se vio
+  en las semillas de ajuste, desde la 26000).
+
 ## 2026-12-21 (6) · Pilotos guiados: atascos en búsqueda
 
 **Causa** (los 8 vuelos sin acabar del duelo): el punto que la búsqueda mandaba visitar estaba DENTRO de un edificio que el dron
@@ -75,7 +112,7 @@ más justo en lo que un piloto por defecto tiene que aguantar (viento fuerte y b
 **Pendiente** para volver a plantearlo:
 - (RESUELTO, entrada 6) Búsqueda: en los 2 vuelos seguidos (25029 y 25048) la red se queda flotando sobre una azotea con el punto de paso ~7 m más
   abajo. Es del camino guiado, no de la red: como los atascos de la entrada 3.
-- Viento de cara fuerte: los dos pilotos se quedan sin avanzar, más la red.
+- (RESUELTO, entrada 7) Viento de cara fuerte: los dos pilotos se quedan sin avanzar, más la red.
 - El generador puede poner la plataforma pegada a un pilar (semilla 25001 del almacén: 0,56 m, y el dron necesita 1,06): los dos
   pilotos se quedan encima sin aterrizar.
 

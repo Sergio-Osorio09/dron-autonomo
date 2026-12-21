@@ -59,6 +59,15 @@ def cp_speed_limit(prof: Profile, reach: float, P=None) -> float:
     return -a * react + math.sqrt((a * react) ** 2 + 2 * a * room)
 
 
+_env = __import__("os").environ.get
+# INCLINACIÓN CONTRA EL VIENTO: grados como mucho (0: nunca más que tilt_max). Los 45° de MPC_TILTMAX_AIR son un parámetro de
+# PX4, no lo que aguanta el dron: en el modelo dan 12 m/s respecto al AIRE, así que con 12 m/s de viento de cara se quedaba clavado
+# a 45° hasta agotar el tiempo. Con la fuerza del viento que mide el INDI se amplía el límite justo en esa fuerza
+WIND_TILT = float(_env("DRON_WIND_TILT", 55.0))
+WIND_TILT_MIN = float(_env("DRON_WIND_TILT_MIN", 1.0))   # m/s² de fuerza medida que no cuentan (ruido, masa, motores)
+WIND_TILT_RESERVE = 1.25    # empuje total / el que hace falta para sostenerse a esa inclinación (ESTIMADO)
+
+
 class PositionController:
     def __init__(self, profile: Profile, P=None):
         self.prof = profile
@@ -123,7 +132,14 @@ class PositionController:
         t_max = prof.twr * G
         t[2] = min(t[2], t_max)
         # (en la embestida, la inclinación que aún sostiene el peso, ~55-60°: casi todo el empuje hacia delante)
-        max_h = min(t[2] * math.tan(tilt_max), math.sqrt(max(t_max ** 2 - t[2] ** 2, 0.0)))
+        max_h = t[2] * math.tan(tilt_max)
+        if WIND_TILT > 0 and self.indi_d is not None and not self.ram:
+            # contra el viento medido, inclinación de más (ver WIND_TILT): los 45° quedan enteros para maniobrar
+            w = math.hypot(self.indi_d[0], self.indi_d[1]) - WIND_TILT_MIN
+            if w > 0:
+                top = min(math.radians(WIND_TILT), math.acos(min(1.0, WIND_TILT_RESERVE / prof.twr)))
+                max_h = max(max_h, min(max_h + w, t[2] * math.tan(top)))
+        max_h = min(max_h, math.sqrt(max(t_max ** 2 - t[2] ** 2, 0.0)))
         # MPC_THR_XY_MARG (0,3): aunque se priorice la subida, se guarda un 30 % del empuje para el control
         # horizontal y la subida cede lo necesario. Sin esto, un Matrice subiendo a tope junto a un edificio se
         # quedaba sin fuerza lateral para apartarse y chocaba

@@ -68,3 +68,23 @@ def test_indi_options_are_checked():
         except ValueError:
             continue
         raise AssertionError("debería rechazar %r" % kw)
+
+
+def test_tilts_more_than_45_only_against_measured_wind():
+    """Con 12 m/s de viento de cara, a 45° el X650 no avanza (es su velocidad máxima respecto al aire): el límite de
+    inclinación crece con la fuerza del viento medida, hasta WIND_TILT; sin viento sigue siendo el de PX4."""
+    from dron.control import PositionController, WIND_TILT
+    from dron.params import PROFILES, with_payload
+
+    def tilt(prof, wind_force):
+        c = PositionController(prof)
+        c.indi_d = np.array([wind_force, 0.0, 0.0])
+        t = c.update(np.zeros(3), np.zeros(3), np.zeros(3), np.array([-10.0, 0.0, 0.0]), np.zeros(3), 0.005)
+        return math.degrees(math.atan2(math.hypot(t[0], t[1]), t[2]))
+
+    x650 = PROFILES["x650"]
+    assert abs(tilt(x650, 0.0) - 45.0) < 0.1
+    assert abs(tilt(x650, 0.8) - 45.0) < 0.1                 # ruido de la medida: no cuenta
+    assert 45.5 < tilt(x650, 3.0) < WIND_TILT
+    assert abs(tilt(x650, 6.0) - WIND_TILT) < 0.1
+    assert tilt(with_payload(x650, 2.5), 6.0) < 46.0         # con mucha carga no le sobra empuje: no se inclina más
