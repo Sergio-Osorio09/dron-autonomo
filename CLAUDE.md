@@ -2,8 +2,8 @@
 
 Proyecto autocontenido en esta carpeta. No toques nada fuera de `dron-autonomo/`: la carpeta padre `Laya/` aloja
 otros proyectos (`laya-2048`, `laya-drone`). Este proyecto NO usa Laya: son algoritmos clásicos de robótica como
-los de drones reales. La única red neuronal que pilota es el EXPERIMENTO `navrl` (plan de IA, fase 2, decidido por el
-usuario el 20-12-2026): no es el piloto por defecto y siempre lleva detrás Collision Prevention.
+los de drones reales. La única red neuronal que pilota es el EXPERIMENTO `navrl` (plan de IA, decidido por el
+usuario el 20-12-2026) y su versión reentrenada `navrl_x650` (fase 3): no es el piloto por defecto y siempre lleva detrás Collision Prevention.
 
 Lee primero `docs/CONTEXTO.md`, que tiene la arquitectura, los datos reales, las lecciones aprendidas y el plan de fases.
 **En un chat nuevo, empieza por la última entrada de `docs/BITACORA.md`** (memoria del proyecto, sesión a sesión) y
@@ -35,7 +35,10 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 - Los algoritmos de pilotaje elegibles están en `dron/pilots.py` (clásico, fábrica, híbrido y el neuronal `navrl`);
   uno nuevo (p. ej. uno evolucionado con un algoritmo genético) se registra ahí y se compara con
   `bench.py ... pilot=<clave>`. `navrl` (`dron/navrl.py`) es la red ya entrenada de NavRL, en numpy (sin PyTorch);
-  `DRON_NAVRL_ESCALA` y `DRON_NAVRL_LOOK` prueban su escala y su punto de mira.
+  `DRON_NAVRL_ESCALA`, `DRON_NAVRL_LOOK` y `DRON_NAVRL_PESOS` prueban su escala, su punto de mira y otros pesos.
+  `navrl_x650` es la misma red reentrenada con PPO en la GPU (`eval/entrena_navrl.py`, necesita PyTorch; el simulador no, sobre
+  la réplica 2D `eval/entorno_navrl.py`); el árbitro es siempre `eval/bench.py`. Si cambias telémetros, Collision
+  Prevention o la física del X650, la réplica hay que actualizarla a mano.
 - Los parámetros de seguridad y velocidad salen de `dron/tuning.py` (ajustados por dron, también la aceleración y el
   tirón de misión). Si cambias control o planificación, compara también con `DRON_TUNED=0` (los de fábrica) en el
   banco de pruebas; `DRON_TUNING='{"x650": {...}}'` prueba otros valores sin tocar el código.
@@ -45,7 +48,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 67 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 69 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min
@@ -57,6 +60,7 @@ python eval/apply_evolved.py                                                    
 python eval/train_all.py                                                               # clásico e híbrido en el X650, varias horas
 python eval/maniobras.py --autotune                                                    # escalón, parada, círculo y giro (destreza)
 python eval/autotune.py --profile x650 --jobs 4                                         # autotune de las ganancias del dron (~10 min)
+python eval/bench.py --n 60 pilot=navrl_x650                                            # piloto neuronal reentrenado (cómo reentrenarlo: cabecera de eval/entrena_navrl.py)
 python eval/indi.py --n 20 --jobs 10                                                   # INDI frente a PX4: estacionario con ráfagas, círculo, soltar carga, hélice (~2 min)
 python eval/bench.py --n 30 defects=1 indi=no wind_speed=8 gusts=1                     # misión con defectos y viento (cambiar indi=acc para comparar)
 ```

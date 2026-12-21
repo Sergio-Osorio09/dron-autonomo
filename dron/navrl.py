@@ -36,7 +36,8 @@ PESOS_PT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modelos", "
 # (Con PyTorch, cada proceso del banco de pruebas cargaba ~2 GB de CUDA: con 12 procesos se agotaba la memoria virtual
 # de Windows y fallaba al cargar sus DLL.) Los pesos salen de navrl.pt con `python -m dron.navrl` (necesita PyTorch).
 
-_W = None
+_PASO = math.radians(10)
+_W = {}            # pesos ya cargados, por archivo
 
 
 def convertir():
@@ -55,12 +56,14 @@ def convertir():
     np.savez(PESOS, **w)
 
 
-def _pesos():
-    global _W
-    if _W is None:
-        with np.load(PESOS) as z:
-            _W = {k: z[k].astype(np.float64) for k in z.files}
-    return _W
+def pesos(archivo="navrl.npz"):
+    """Pesos de una red: un archivo de `modelos/` o una ruta. Los reentrenados (eval/entrena_navrl.py) llevan dentro
+    su `escala` y su `vmax` (límite de la acción por eje, en unidades de la red)."""
+    if archivo not in _W:
+        ruta = archivo if os.path.exists(archivo) else os.path.join(os.path.dirname(PESOS), archivo)
+        with np.load(ruta) as z:
+            _W[archivo] = {k: z[k].astype(np.float64) for k in z.files}
+    return _W[archivo]
 
 
 def _conv(x, w, b, stride, pad):
@@ -89,10 +92,11 @@ def _ln(x, g, b):
     return (x - x.mean()) / np.sqrt(x.var() + 1e-5) * g + b
 
 
-def accion(lidar, estado, dyn=None):
+def accion(lidar, estado, dyn=None, archivo="navrl.npz"):
     """La red: rayos (36, 4), estado (8,), obstáculos móviles (5, 10) → velocidad en el marco de la meta (3,), ±2 m/s.
     Media de la distribución Beta (lo que usa NavRL al volar: ExplorationType.MEAN)."""
-    W = _pesos()
+    W = pesos(archivo)
+    vmax = float(W.get("vmax", V_MAX))
     x = np.asarray(lidar, float)[None]
     x = _elu(_conv(x, W["c0_w"], W["c0_b"], (1, 1), (2, 1)))
     x = _elu(_conv(x, W["c1_w"], W["c1_b"], (2, 1), (2, 1)))
@@ -108,12 +112,14 @@ def accion(lidar, estado, dyn=None):
     f = _ln(_lrelu(W["t1_w"] @ f + W["t1_b"]), W["tn1_w"], W["tn1_b"])
     a = 1 + np.logaddexp(0, W["alfa_w"] @ f + W["alfa_b"])
     b = 1 + np.logaddexp(0, W["beta_w"] @ f + W["beta_b"])
-    return 2 * V_MAX * a / (a + b) - V_MAX
+    return 2 * vmax * a / (a + b) - vmax
 
 
-def vista(p, rays, u, escala=1.0, arena=None, margen=0.0):
+def vista(p, rays, u, escala=1.0, arena=None, margen=0.0, sectores=()):
     """Matriz 36×4 de rayos que espera la red, desde la posición estimada `p`, con la dirección a la meta `u`.
-    `rays`: lecturas de los telémetros (sensors.read); `arena`: (largo, ancho) para meter la geovalla."""
+    `rays`: lecturas de los telémetros (sensors.read); `arena`: (largo, ancho) para meter la geovalla; `sectores`:
+    lo que ve la cámara de profundidad alrededor de la altura del dron (sensors.depth_sectors): la copa de un arbusto
+    justo por debajo del plano de los telémetros."""
     horiz = [r for r in rays if abs(r["dir"][2]) < 1e-6]
     ang = np.array([math.atan2(r["dir"][1], r["dir"][0]) for r in horiz])
     dist = np.array([float(r["dist"]) for r in horiz])
@@ -127,6 +133,9 @@ def vista(p, rays, u, escala=1.0, arena=None, margen=0.0):
             d = float(dist[vec].min())
         else:
             d = math.inf
+        for r in sectores:
+            if abs((math.atan2(r["dir"][1], r["dir"][0]) - phi + math.pi) % (2 * math.pi) - math.pi) < _PASO:
+                d = min(d, float(r["dist"]))
         if arena is not None:                         # la geovalla: distancia al borde en esta dirección
             c, s = math.cos(phi), math.sin(phi)
             for comp, pos, lim in ((c, p[0], arena[0]), (s, p[1], arena[1])):
@@ -138,18 +147,19 @@ def vista(p, rays, u, escala=1.0, arena=None, margen=0.0):
     return ALCANCE - np.maximum(rango, 0.1)
 
 
-def velocidad(p, v, meta, rays, escala=1.0, arena=None, margen=0.0):
+def velocidad(p, v, meta, rays, escala=1.0, arena=None, margen=0.0, archivo="navrl.npz", sectores=()):
     """Velocidad horizontal (vx, vy) que pide NavRL para ir de `p` (con velocidad `v`) hacia `meta`."""
     d = np.array([meta[0] - p[0], meta[1] - p[1]], float)
     dist = float(np.linalg.norm(d))
     if dist < 1e-6:
         return np.zeros(2)
+    escala = float(pesos(archivo).get("escala", escala))
     gx = d / dist
     gy = np.array([-gx[1], gx[0]])                    # z × x: a la izquierda de la meta
     vv = np.asarray(v[:2], float) / escala
     estado = [1.0, 0.0, 0.0, dist / escala, 0.0, float(vv @ gx), float(vv @ gy), 0.0]
-    lidar = vista(p, rays, gx, escala, arena, margen)
-    a = accion(lidar, estado)
+    lidar = vista(p, rays, gx, escala, arena, margen, sectores)
+    a = accion(lidar, estado, archivo=archivo)
     return (a[0] * gx + a[1] * gy) * escala
 
 

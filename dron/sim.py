@@ -374,6 +374,7 @@ class Simulation:
             m.phase = "meta"
             self.status = "success"
             return
+        r["sectores"] = self._sectors               # la cámara de profundidad, en sectores (piloto neuronal)
         p_ref, v_ref, a_ref, yaw_ref = m.reference(self.t, est.p.copy(), est.v.copy(), r)
         if m.plan_error:
             self.status, self.cause = "crash", m.plan_error

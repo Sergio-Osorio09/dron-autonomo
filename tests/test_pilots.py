@@ -39,6 +39,26 @@ def test_navrl_sees_our_rangefinders_from_the_goal_direction():
     assert np.allclose(m[9, 1:], 0.0)                           # a la izquierda (−x): lejos
     m = navrl.vista(np.array([50.0, 50.0, 2.0]), rays, u, escala=2.0)
     assert np.allclose(m[0, 1:], 4.0 - 2.5 / 2)                 # el mundo encogido a la mitad
+    # lo que solo ve la cámara (un arbusto por debajo del plano de los telémetros) también cuenta
+    arbusto = [{"label": "profundidad", "dir": (0.0, 1.0, 0.0), "dist": 1.5}]
+    m = navrl.vista(np.array([50.0, 50.0, 2.0]), [dict(r, dist=12.0) for r in rays], u, sectores=arbusto)
+    assert np.allclose(m[0, 1:], 4.0 - 1.5) and np.allclose(m[9:28, 1:], 0.0)
+
+
+def test_retrained_navrl_flies_over_the_racks_and_comes_down_to_the_pad():
+    """NavRL reentrenado (fase 3): sus pesos llevan su escala y su velocidad máxima, nunca pide más que ella, y en el
+    almacén, donde el camino pasa por encima de las estanterías, baja a la plataforma (seguir la altura máxima del
+    camino lo dejaba flotando encima de la meta)."""
+    import numpy as np
+    from dron import navrl
+    W = navrl.pesos("navrl_x650.npz")
+    assert float(W["escala"]) == 3.0 and 2.0 < float(W["vmax"]) <= 2.6
+    a = navrl.accion(np.zeros((36, 4)), np.array([1, 0, 0, 5, 0, 0, 0, 0.0]), archivo="navrl_x650.npz")
+    assert np.all(np.abs(a) <= float(W["vmax"])) and a[0] > 1.5             # sin obstáculos, deprisa hacia la meta
+    s = Simulation(seed=3001, pilot="navrl_x650", level="almacen")
+    while not s.done:
+        s.step(0.1)
+    assert s.status == "success"
 
 
 def test_factory_pilot_uses_factory_params():

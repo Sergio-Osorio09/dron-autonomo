@@ -100,6 +100,12 @@ JERK_RACE = float(__import__("os").environ.get("DRON_JERK_RACE", 8.0))   # MPC_J
 # pero no acelera (11,2 vs 11,3 s en el mixto; 14,8 = 14,8 en el bosque) y en la ciudad 1 choque en 120. DRON_DWA=1: con ella
 DWA = __import__("os").environ.get("DRON_DWA", "0") != "0"
 DWA_SPAN, DWA_N, DWA_TURN = 60.0, 9, 0.15
+NAVRL_STEEP = __import__("os").environ.get("DRON_NAVRL_STEEP", "1") != "0"   # NavRL: tramos empinados (ver _navrl)
+NAVRL_AMIS = __import__("os").environ.get("DRON_NAVRL_AMIS", "1") != "0"     # NavRL: frenar con a_mis
+NAVRL_CAM = __import__("os").environ.get("DRON_NAVRL_CAM", "1") != "0"       # NavRL: ve los sectores de la cámara
+NAVRL_ALT = __import__("os").environ.get("DRON_NAVRL_ALT", "1") != "0"       # NavRL: seguir la altura del camino
+NAVRL_KZ = 1.5                                                               # 1/s, ganancia de altura
+NAVRL_BLIND = 2.0                                                            # m/s hacia donde la cámara no mira
 REACT_RAMP = float(__import__("os").environ.get("DRON_REACT_RAMP", 0.0))   # rampa del reactivo (× aceleración)
 PN_N = float(__import__("os").environ.get("DRON_PN", 3.0))   # constante de la navegación proporcional (0 = sin ella)   # carrera: factor sobre la velocidad de bajada del fabricante al picar en diagonal hacia la meta
 TERMINAL = __import__("os").environ.get("DRON_TERMINAL", "1") != "0"   # guía terminal hacia la puerta
@@ -329,6 +335,11 @@ class Mission:
         dd = np.linalg.norm(self.guide - est_p, axis=1)
         i = int(np.argmin(dd))                                 # dónde está sobre el camino
         ahead = np.nonzero(dd[i:] >= look)[0]
+        # lo más alto del camino de aquí al punto de mira (altura que sigue el piloto neuronal, ver _navrl), sin lo que
+        # ya tiene encima o debajo (a menos de 1 m en horizontal): contándolo, se quedaba flotando sobre la meta
+        tramo = self.guide[i:i + (ahead[0] + 1 if len(ahead) else len(self.guide))]
+        lejos = tramo[np.hypot(tramo[:, 0] - est_p[0], tramo[:, 1] - est_p[1]) > 1.0]
+        self.guide_z = float(lejos[:, 2].max()) if len(lejos) else float(tramo[-1, 2])
         return self.guide[i + ahead[0]] if len(ahead) else self.guide[-1]
 
     def _reactive(self, t, est_p, est_v, readings):
@@ -363,6 +374,8 @@ class Mission:
         acc = self.prof.acc_hor
         spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * acc * dist))
         if self.pilot.planner == "navrl":
+            if NAVRL_AMIS:                    # frenar al final con la aceleración de misión (la ajustada del dron)
+                spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * self.a_mis * dist))
             return self._navrl(t, est_p, est_v, readings, target, u, spd, all_rays)
         rays = [r for r in all_rays if abs(r["dir"][2]) < 0.5 and r["dist"] < G["radius"]]
         rep = np.zeros(3)
@@ -433,12 +446,30 @@ class Mission:
         G = self.gains
         if self.navrl_v is None or "rays" in readings or t - self.navrl_t > 0.2:
             self.navrl_t = t
-            self.navrl_v = navrl.velocidad(est_p, est_v, target, rays, G["escala"], (LENGTH, WIDTH), self.margin)
+            self.navrl_v = navrl.velocidad(est_p, est_v, target, rays, G["escala"], (LENGTH, WIDTH), self.margin,
+                                           self.pilot.red, readings.get("sectores", ()) if NAVRL_CAM else ())
         vxy = self.navrl_v.copy()
         n = float(np.linalg.norm(vxy))
-        if n > spd:                                            # frenar al final del tramo (como el reactivo)
-            vxy *= spd / n
-        return est_p.copy(), np.array([vxy[0], vxy[1], u[2] * spd]), np.zeros(3)
+        lim = spd                                              # frenar al final del tramo (como el reactivo)
+        # tramo EMPINADO (el A* pasa por encima de una estantería y baja al pasillo): la red solo decide en horizontal
+        # y pedía 3-4 m/s de lado con el punto de mira casi debajo; el dron se metía en la estantería mientras
+        # bajaba a 1 m/s (los 8 choques vistos en el almacén estrecho). Se sigue la línea hasta el punto de mira
+        dz, dxy = float(target[2] - est_p[2]), math.hypot(target[0] - est_p[0], target[1] - est_p[1])
+        if NAVRL_STEEP and abs(dz) > 0.5 * dxy:
+            lim = min(lim, max(dxy * (self.prof.v_up if dz > 0 else self.prof.v_down) / abs(dz), 0.3))
+        # hacia donde la cámara NO mira (recién despegado aún está girando, 60°/s) no ve lo que asoma por debajo del
+        # plano de los telémetros: despacio (2 choques de 60 en el bosque, a los 3 s, contra arbustos)
+        if NAVRL_CAM and n > 0.5 and abs(math.remainder(math.atan2(vxy[1], vxy[0]) - self.heading, 2 * math.pi)) > 0.8:
+            lim = min(lim, NAVRL_BLIND)
+        if n > lim:
+            vxy *= lim / n
+        vz = u[2] * spd
+        if NAVRL_ALT and self.guide is not None and target is not self.traj.P[-1]:
+            # altura: la más alta del camino de aquí al punto de mira, o sea, subir pronto y bajar tarde. Bajando en
+            # línea recta hacia el punto de mira cortaba la esquina por dentro de la estantería que aún no había
+            # pasado, y al inclinarse mucho perdía altura sin que nada la recuperase (3 choques de 60 en el almacén)
+            vz = min(max(NAVRL_KZ * (self.guide_z - est_p[2]), -self.prof.v_down), self.prof.v_up)
+        return est_p.copy(), np.array([vxy[0], vxy[1], vz]), np.zeros(3)
 
     def _dwa(self, v, u, est_v, rays, fresh):
         """Ventana dinámica (ver DWA): de las direcciones cercanas a la de `v`, la que más avanza hacia `u` después de
@@ -851,6 +882,9 @@ class Mission:
             top = self.hold_ground + alt
             speed = prof.v_up if self.mode == "carrera" else prof.tko_speed
             z = min(self.hold[2] + speed * (t - self.t0), top)
+            if self.pilot.planner == "navrl" and self.search is None and self.gate_est is not None:   # girando ya hacia la meta (la cámara)
+                g = self.pad_est if self.mode != "carrera" else self.gate_est
+                self.yaw = math.atan2(g[1] - est_p[1], g[0] - est_p[0])
             if est_p[2] > top - 0.3:
                 if self.search is not None:
                     self.phase = "búsqueda"

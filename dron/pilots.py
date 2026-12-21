@@ -16,6 +16,7 @@ dron y con qué parámetros.
             almacén (8 de 12 fallos del Mini en validación); con la guía global no hay mínimos locales grandes.
   navrl     Neuronal (fase 2 del plan de IA): como el híbrido, pero el planificador local es la red ya entrenada de
             NavRL (dron/navrl.py). Experimento: la red se entrenó a 2 m/s y con 4 m de alcance.
+  navrl_x650  (fase 3) La misma red, reentrenada para el X650 (eval/entrena_navrl.py): 12 m de alcance y 7,8 m/s.
   (reactivo) Reactivo puro (campos de potencial, Khatib 1986: la meta atrae, los obstáculos repelen, rodea si se
             atasca). RETIRADO como piloto elegible (26-09-2026): en validación no pasaba del 81-85 % de éxito (se
             atasca en pasillos en U y callejones, un límite de diseño que no arregla ningún ajuste) y el genético no
@@ -42,6 +43,7 @@ class Pilot:
     all_out: bool = True          # carrera: confirmación en vuelo y persecución a tope
     terminal: bool = True         # carrera: guía terminal hacia la puerta
     gate_camera: bool = True      # carrera: cámara en gimbal que afina la puerta
+    red: str = ""                 # planner "navrl": archivo de pesos (dron/modelos/ o una ruta)
     gains: Dict[str, float] = field(default_factory=dict)
     # parámetros ENTRENADOS para la misión de carrera, por dron (eval/evolve.py, algoritmo genético): pueden cambiar
     # los de tuning.py (cp_acc, cp_margin, cp_react, margin, sigma_k, sense), los de carrera (race: fracción de la
@@ -88,9 +90,13 @@ PILOTS: Dict[str, Pilot] = {
     "navrl": Pilot("navrl", "Neuronal NavRL (A* global + red local)",
                    "Como el híbrido, pero el planificador local es la red de NavRL (Carnegie Mellon, RA-L 2025), "
                    "entrenada con aprendizaje por refuerzo: decide la velocidad con los telémetros (dron/navrl.py)",
-                   planner="navrl",
+                   planner="navrl", red=os.environ.get("DRON_NAVRL_PESOS", "navrl.npz"),
                    gains={"look": float(os.environ.get("DRON_NAVRL_LOOK", 4.0)),
                           "escala": float(os.environ.get("DRON_NAVRL_ESCALA", 1.0))}),
+    "navrl_x650": Pilot("navrl_x650", "Neuronal NavRL reentrenado (X650)",
+                        "La red de NavRL reentrenada para el X650 en nuestro simulador en paralelo: ve 12 m y pide "
+                        "hasta 7,8 m/s por eje (eval/entrena_navrl.py)",
+                        planner="navrl", red="navrl_x650.npz", gains={"look": 6.0, "escala": 3.0}),
 }
 
 

@@ -18,6 +18,63 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 · Fase 3: NavRL reentrenado para el X650 (piloto `navrl_x650`)
+
+**Hecho:**
+- `eval/entorno_navrl.py`: réplica reducida de nuestro simulador en la GPU (2D, 8.192 X650 a la vez, mundos de
+  `dron/world.py` con semillas propias, telémetros, errores de posición, Collision Prevention y la respuesta del dron
+  identificada en la física de 4 motores). Sin Linux ni Aerial Gym.
+- `eval/entrena_navrl.py`: PPO desde los pesos de NavRL con escala 3 (la receta completa, en su cabecera; ~25 min).
+- Piloto `navrl_x650` (`dron/modelos/navrl_x650.npz`): ve 12 m, pide hasta 7,8 m/s por eje y mira 6 m por delante.
+  `DRON_NAVRL_PESOS` prueba otros pesos con el piloto `navrl`.
+- Protecciones en la misión para los dos pilotos neuronales (`Mission._navrl`), sacadas de ver los choques uno a uno:
+  - Tramos empinados: más despacio en horizontal (se metía en la estantería mientras bajaba; `DRON_NAVRL_STEEP`).
+  - La red recibe también los sectores de la cámara de profundidad (arbustos por debajo del plano de los telémetros),
+    gira hacia la meta ya en el despegue y no pasa de 2 m/s hacia donde la cámara no mira (`DRON_NAVRL_CAM`).
+  - Altura: la más alta del camino hasta el punto de mira, subir pronto y bajar tarde (`DRON_NAVRL_ALT`).
+  - Frenada final con la aceleración de misión (`DRON_NAVRL_AMIS`): sin efecto medible.
+
+**Medido** (X650, 60 semillas nuevas, semilla 8000, no usadas para decidir nada; tiempo medio de los éxitos, éxito
+entre paréntesis si no es 60/60). NavRL ×3 lleva las mismas protecciones:
+
+| escenario | clásico | híbrido | NavRL ×3 | reentrenado |
+|---|---|---|---|---|
+| interfaz | 19,0 s | 17,0 s | 19,0 s | 17,4 s |
+| viento 8 + ráfagas | 17,3 s | 16,5 s | 18,3 s | 16,5 s |
+| bosque máx. | 27,3 s | 23,3 s (58) | 24,5 s | 24,0 s |
+| ciudad | 19,6 s | 17,7 s | 19,4 s | 18,3 s |
+| defectos | 19,8 s | 18,0 s | 19,7 s | 18,7 s |
+| carrera | 12,0 s | 11,0 s | 13,4 s | 12,0 s |
+| almacén | 32,1 s | 27,4 s (55) | 26,9 s (59) | 28,3 s (59) |
+| almacén estrecho | 34,8 s (55) | 32,1 s (36) | 28,8 s (45) | 29,8 s (47) |
+| **éxito / choques (de 480)** | 475 / 0 | 449 / 18 | 464 / 0 | 466 / 0 |
+
+- Frente al clásico, vuelo a vuelo: −4 a −12 % de tiempo, menos en la carrera (igual). Sin choques los dos, pero llega
+  menos en el almacén estrecho (47 frente a 55; los intervalos de Wilson se solapan: 66-86 % y 81-96 %).
+- Frente a NavRL ×3 (mismas protecciones): −5 a −11 % en interfaz, viento, ciudad, defectos y carrera; igual en el
+  bosque; +4-5 % (más lento) en los almacenes.
+- Lo que cuestan las protecciones (NavRL ×3 sin ellas en las mismas semillas, 467/480 y tampoco chocó): 1-2 s por vuelo
+  en el bosque, el almacén y el estrecho, y 0,3-0,7 s en el resto. Se quedan por las semillas de validación (3000): con
+  los mismos pesos, seguir la altura del camino quitó 3 choques de 60 en el almacén, y la cámara y el giro, 3 de 60 en
+  el bosque (con la altura volvió 1). Son pocos choques: la mejora es probable, no segura.
+- Con `DRON_TUNED=0`: interfaz 60/60 (19,8 s), bosque 59/60 (30,0 s), sin choques.
+- La réplica frente al simulador: rayos, p95 3 cm; Collision Prevention, 0,18 m/s de media; respuesta del dron, 0,18 m/s
+  RMS. En 2D el avance pasó de 3,84 a 4,29 m/s, pero esa evaluación daba ~0 % de choques: no ve los de altura.
+- Clásico (bosque) e híbrido (almacén) dan los mismos vuelos que antes de los cambios. 69 pruebas pasan.
+
+**Decidido:** se queda como experimento; el piloto por defecto sigue siendo el clásico (más fiable en lo estrecho). El
+techo de velocidad no es la red: con sensores de 12 m, Collision Prevention no deja sostener más de ~7,2 m/s.
+
+**Lección:** los choques que quedaban eran de la misión en 3D (altura, cámara), no de la red. Los vuelos perdidos
+en el almacén que se han mirado (no los 13 de la prueba final) son por la localización: la posición (VIO) se va 0,8-1,3 m y el dron cree estar sobre la
+plataforma cuando está sobre una estantería, o el A* no encuentra camino. Le pasa también al clásico.
+
+**Pendiente:** localización respecto al mapa en el almacén (encajar los telémetros con lo ya visto), para todos los
+pilotos; probar las mismas protecciones de altura en el híbrido (18 choques de 480).
+
+**Dónde:** `eval/entorno_navrl.py`, `eval/entrena_navrl.py`, `dron/navrl.py`, `dron/mission.py` (`_navrl`,
+`_guide_point`), `dron/pilots.py`, `tests/test_pilots.py`.
+
 ## 2026-12-20 (noche, 4) · Fase 2: NavRL pilota en nuestro simulador
 
 **Hecho:**
