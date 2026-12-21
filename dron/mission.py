@@ -109,6 +109,7 @@ TIGHT = __import__("os").environ.get("DRON_TIGHT", "1") != "0"                # 
 TIGHT_M, TIGHT_N, TIGHT_V = (0.3, 0.1, -0.1), 4, 1.5   # márgenes que prueba, tras cuántos reintentos (0,5 s) y a qué m/s
 TIGHT_GUIDE = __import__("os").environ.get("DRON_TIGHT_GUIDE", "1") != "0"    # lo mismo en el camino de los pilotos guiados
 LOOK_STEEP = float(__import__("os").environ.get("DRON_LOOK_STEEP", 4.0))      # m: punto de mira máximo en tramos empinados
+SEARCH_GOAL = __import__("os").environ.get("DRON_SEARCH_GOAL", "1") != "0"    # guiados: descartar puntos de búsqueda tapados
 PAD_GOAL = __import__("os").environ.get("DRON_PAD_GOAL", "1") != "0"          # pilotos sin replanificar: ir a donde ve la meta
 NAVRL_BLIND = 2.0                                                            # m/s hacia donde la cámara no mira
 REACT_RAMP = float(__import__("os").environ.get("DRON_REACT_RAMP", 0.0))   # rampa del reactivo (× aceleración)
@@ -1093,6 +1094,17 @@ class Mission:
                         return self.blocked, zero, zero, self.yaw
                 elif not self._plan(t, est_p, stitch=True):
                     self.blocked, self.blocked_t = est_p.copy(), t
+                    return self.blocked, zero, zero, self.yaw
+        if SEARCH_GOAL and self.reactive and self.phase == "búsqueda" and self.map is not None \
+                and self.search_goal is not None and t - self.check_t > 0.2 and self.map.version != self.map_checked:
+            # lo mismo para los pilotos guiados, que no replanifican: el punto se eligió sin conocer el edificio que hay
+            # ahí y, al descubrirlo, se quedaban flotando sobre la azotea con el punto dentro (los 8 vuelos de búsqueda
+            # sin acabar de navrl_x650, de 360)
+            self.check_t, self.map_checked = t, self.map.version
+            if float(self.map.grid().clearance_many(self.search_goal[None])[0]) < self.prof.radius + 0.5 * self.P["margin"]:
+                self.map_replans += 1
+                self.search.reject(self.search_goal)
+                if not self._next_search(t, est_p):
                     return self.blocked, zero, zero, self.yaw
         if self.phase == "carrera" and not self.moving and self.sprint and self.terminal_on \
                 and self.gate_est is not None:

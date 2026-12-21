@@ -27,7 +27,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 - En el almacén (sin GPS) la deriva del VIO se corrige encajando los ecos con el mapa conocido (`dron/localization.py`;
   `DRON_LOC=0` la quita). Sin camino en crucero, `Mission._plan_tight` prueba con menos margen (`DRON_TIGHT=0`).
   Los pilotos guiados (híbrido y neuronales) no replanifican: van a donde VEN la plataforma, no al destino del despegue
-  (`DRON_PAD_GOAL`, `DRON_FLOOR_CAM`, `DRON_TIGHT_GUIDE`, `DRON_LOOK_STEEP`; bitácora del 21-12-2026).
+  (`DRON_PAD_GOAL`, `DRON_FLOOR_CAM`, `DRON_TIGHT_GUIDE`, `DRON_LOOK_STEEP`) y descartan los puntos de búsqueda tapados (`DRON_SEARCH_GOAL`; bitácora del 21-12-2026).
 - Collision Prevention trata los rayos como paredes, salvo los PUNTOS sueltos (rayo frontal-superior, `DRON_CP_UP`, y la
   memoria de 2 s de lo visto cerca, `DRON_CP_MEM`), que solo cuentan si el dron los va a barrer (bitácora del 21-12-2026).
 - En la carrera, la embestida (`mission.RAM`) desbloquea inclinación y velocidad con la meta a la vista (`DRON_RAM=0`
@@ -54,7 +54,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 78 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 79 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min

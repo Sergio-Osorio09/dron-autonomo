@@ -91,3 +91,13 @@ def test_ram_uses_the_thrust_of_the_four_motors_beyond_factory_limits():
     assert s.status == "success"
     assert p.tilt_max_deg + 10 < tilt < math.degrees(math.acos(1.0 / p.twr)) + 3   # ~60°: más que 35°, sin caer
     assert speed > 1.15 * p.v_max                                                   # 16 → ~20 m/s
+
+
+def test_guided_pilot_drops_a_search_point_inside_a_building():
+    """Búsqueda con mapa desconocido: el punto elegido resultó estar dentro de un edificio. Los pilotos guiados no
+    replanifican y se quedaban flotando sobre la azotea hasta agotar el tiempo; ahora lo descartan al descubrirlo."""
+    s = Simulation(seed=26001, pilot="navrl_x650", search="bayesiana", map_mode="desconocido")
+    while not s.done and s.t < 90.0:
+        s.step(0.2)
+    assert s.status == "success"
+    assert s.mission.map_replans > 0 and s.mission.search.rejected

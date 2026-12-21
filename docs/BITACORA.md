@@ -18,6 +18,67 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (6) · Pilotos guiados: atascos en búsqueda
+
+**Causa** (los 8 vuelos sin acabar del duelo): el punto que la búsqueda mandaba visitar estaba DENTRO de un edificio que el dron
+aún no conocía al elegirlo. El clásico lo descarta al descubrirlo; los guiados no replanifican y se quedaban sobre la azotea.
+
+**Hecho:** `Mission.reference` descarta ese punto también con los pilotos guiados y pide otro (`DRON_SEARCH_GOAL=0` lo quita).
+1 prueba nueva en `tests/test_pilots.py` (79 en total, pasan).
+
+**Medido** (semillas nuevas, desde la 28000, mapa desconocido; llegan, antes → ahora):
+
+| escenario | piloto | llegan | tiempo, mismos vuelos |
+|---|---|---|---|
+| bayesiana | navrl_x650 | 117 → 120 de 120 | −1,1 s |
+| carrera con búsqueda | navrl_x650 | 117 → 120 de 120 | −2,0 s |
+| fronteras, ciudad densa | navrl_x650 | 56 → 60 de 60 | −27,7 s |
+| barrido | navrl_x650 | 59 → 60 de 60 | −9,6 s |
+| bayesiana | híbrido | 60 → 60 de 60 | −1,7 s |
+| persecución (huye) | navrl_x650 | 56 → 56 de 60 (gana 1, pierde 1; choques 1 → 1) | no concluyente |
+
+- En las cuatro búsquedas de `navrl_x650`: 349 → 360 de 360, sin choques y sin perder ningún vuelo. Sin búsqueda, vuelos idénticos.
+
+**Pendiente** para que la red pueda ser el piloto por defecto: el viento de cara de 12 m/s (ver la entrada 5).
+
+## 2026-12-21 (5) · Duelo: `navrl_x650` contra el clásico
+
+**Hecho:** los dos pilotos con las mismas 60 semillas (desde la 25000) en 24 escenarios, 2.880 vuelos, código `744f047`; y 720
+vuelos más (desde la 26000) en viento de 12 m/s y búsqueda, donde 60 no bastaban. GIF de una persecución en el README.
+Se repite con `eval/bench.py --n 60 --seed 25000 pilot=<piloto> ...`.
+
+**Medido** (llegan de 60, clásico / red; entre paréntesis los choques; tiempo de la red respecto al clásico, mismos vuelos):
+
+| escenario | llegan | tiempo de la red |
+|---|---|---|
+| almacén 2,4 m desconocido / conocido | 60 / 58 · 60 / 59 | −11,9 s · −1,1 s |
+| almacén 3,6 m desconocido / conocido | 59 / 59 · 59 / 59 | −4,5 s · −3,2 s |
+| mixto, bosque, ciudad, interfaz | 60 / 60 los cuatro | −1,2 a −2,1 s |
+| viento 8 con rachas, lluvia moderada y fuerte, ruido alto, defectos | 60 / 60 los cinco | −1,0 a −2,6 s |
+| carga de 1 kg | 60 / 60 | igual |
+| viento constante de 12 m/s | 52 (4) / 46 (4) | no concluyente |
+| carrera mixto · bosque desconocido | 60 / 60 · 59 (1) / 60 | +0,8 s · no concluyente |
+| persecución (huye) | 56 (1) / 57 (1) | no concluyente |
+| búsqueda bayesiana · carrera con búsqueda | 60 / 58 · 60 / 59 | −2,2 s · no concluyente |
+| PX4, Matrice y Mini en interfaz | 60 / 60 los tres | −3,6 · −0,6 · −2,1 s |
+| Matrice, almacén desconocido | 58 (1) / 60 | no concluyente |
+
+- X650 aterrizando (14 escenarios, sin el viento de 12): llegan 838 y 835 de 840, sin choques, y la red tarda un 11 % menos
+  (IC 95 %: 9-13 %). Al aire libre suele pasar más lejos de los obstáculos (interfaz: mediana 1,82 m frente a 1,26).
+- **Viento de 12 m/s:** la red es peor (120 semillas nuevas: 109 y 96, p = 0,001; choques 4 y 8). Con el viento de cara, los dos
+  pueden quedarse clavados sin avanzar aunque pidan 3-6 m/s; el límite de despegue del X650 son 13 m/s.
+- **Búsqueda:** con todas las semillas, el clásico llega en 360 de 360 y la red en 352: 8 vuelos sin acabar, ninguno choca.
+
+**Decidido (propuesta):** el clásico sigue por defecto. La red gana en velocidad y empata en fiabilidad en lo normal, pero falla
+más justo en lo que un piloto por defecto tiene que aguantar (viento fuerte y búsqueda), y sus decisiones no se explican.
+
+**Pendiente** para volver a plantearlo:
+- (RESUELTO, entrada 6) Búsqueda: en los 2 vuelos seguidos (25029 y 25048) la red se queda flotando sobre una azotea con el punto de paso ~7 m más
+  abajo. Es del camino guiado, no de la red: como los atascos de la entrada 3.
+- Viento de cara fuerte: los dos pilotos se quedan sin avanzar, más la red.
+- El generador puede poner la plataforma pegada a un pilar (semilla 25001 del almacén: 0,56 m, y el dron necesita 1,06): los dos
+  pilotos se quedan encima sin aterrizar.
+
 ## 2026-12-21 (4) · Roces con las estanterías: Collision Prevention
 
 **Causa** (11 choques del almacén seguidos uno a uno). NO era perder altura al inclinarse, como decía la entrada
