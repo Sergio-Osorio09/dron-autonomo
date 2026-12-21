@@ -18,6 +18,46 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (2) · Localización en el almacén
+
+**Hecho:**
+- `dron/localization.py`: con el mapa conocido, los ecos de los telémetros y de las cámaras de profundidad se encajan con
+  él y corrigen la deriva del VIO (x, y, z y rumbo), como la corrección map→odom de AMCL o Hector SLAM: Gauss-Newton
+  sobre el campo de distancias, escrito como un filtro de Kalman. `DRON_LOC=0` la quita. ~20 % más de cálculo.
+- El VIO simulado tiene ahora también error de rumbo (1° + 0,1°/√m, ESTIMADO), que solo afecta al localizador: sin él,
+  el encaje era más fácil que en la realidad.
+- `Mission._plan_tight`: tras 2 s sin camino en crucero, planifica con menos margen (0,3 / 0,1 / −0,1 m) y a 1,5 m/s.
+  `DRON_TIGHT=0` lo quita.
+- `tests/test_localization.py` (5 pruebas; 74 en total, pasan).
+
+**Medido** (X650, almacén, 60 semillas nuevas, semilla 12000; éxito y choques, antes → ahora):
+
+| piloto | conocido, 2,4 m | conocido, 3,6 m | desconocido, 2,4 m | desconocido, 3,6 m |
+|---|---|---|---|---|
+| clásico | 55 → 58 (choques 1 → 2) | 57 → 59 (1 → 0) | 37 → 56 (4 → 4) | 59 → 59 |
+| navrl_x650 | 43 → 59 (0 → 0) | 59 → 59 | 30 → 30 (2 → 2) | 56 → 56 (2 → 2) |
+| híbrido | 42 → 47 (10 → 6) | 52 → 58 (4 → 1) | 21 → 21 (23 → 23) | 45 → 45 (13 → 13) |
+
+- Vuelos que llegaban y ya no: 1 el clásico, 1 la red, 7 el híbrido (gana 12), todos en el conocido de 2,4 m.
+- Carrera en el estrecho: 51 → 60/60. Matrice (40 vuelos, conocido estrecho): 33 → 37, choques 7 → 3. `DRON_TUNED=0`,
+  estrecho: 60/60.
+- Error lateral (a través del pasillo), percentil 95: 0,08 m; a lo largo, 0,2-0,3 m; el VIO solo, 0,9 m. Error/sigma
+  p95 entre 1,1 y 2,1 (lo ideal, 2): el filtro no se cree más preciso de lo que es.
+- Fuera del almacén, vuelos idénticos (clásico en interfaz y bosque, híbrido en bosque).
+
+**Lección:** eran dos fallos distintos con el mismo síntoma. Con mapa conocido, la deriva. Con mapa desconocido, NO: la
+plataforma estaba bien situada (la cámara la había visto en 5 de 9 atascos), pero con celdas de 1 m un pasillo de 2,4 m
+no deja los 0,6 m de margen y el planificador no encontraba camino. Quitar la deriva en simulación ya daba la pista:
+sin ella, el desconocido solo subía de 17 a 24 de 30.
+
+**Descartado:** encajar los ecos con el mapa que construye el propio dron (solo −25 % de deriva, y vuelos más lentos);
+planificar con menos margen también en el camino de los pilotos guiados (`_guide_point`): híbrido 10 → 10 y red 18 → 16 de 30.
+
+**Pendiente:** por qué se atascan la red (28 de 60) y el híbrido con mapa desconocido en el pasillo estrecho: no es el
+margen del A*; los choques del clásico ahí (4 de 60, los mismos que antes); celdas más finas cerca del dron.
+
+**Dónde:** `dron/localization.py`, `dron/sim.py` (`_localize`), `dron/mission.py` (`_plan_tight`), `dron/sensors.py`.
+
 ## 2026-12-21 · Fase 3: NavRL reentrenado para el X650 (piloto `navrl_x650`)
 
 **Hecho:**

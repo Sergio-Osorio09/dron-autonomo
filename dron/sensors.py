@@ -9,6 +9,8 @@
                                      VINS-Mono): ruido de 5 cm y 0,05 m/s, pero con una DERIVA que crece con la
                                      distancia recorrida (1 % en una dirección al azar por vuelo + paseo aleatorio).
                                      ESTIMADO: la T265 anunciaba < 1 % de deriva en bucle cerrado.
+                                     También se va el rumbo (1° al empezar + 0,1° por √m); con el mapa conocido, las
+                                     dos derivas se corrigen encajando los ecos con él (dron/localization.py).
     barómetro           20 Hz        ruido 0,3 m + deriva lenta (τ = 60 s)
     brújula (rumbo)     20 Hz        ruido 2°
     telémetros          20 Hz        40 rayos (36 en anillo cada 10°, arriba, abajo, 2 al frente); ruido 2 % + 2 cm;
@@ -42,6 +44,7 @@ from .search import CAM_HALF_FOV, DET_HZ, FALSE_ALARM, cam_axis, in_cone, p_dete
 
 NOISE_LEVELS = {"ideal": 0.0, "realista": 1.0, "alto": 2.0}
 VIO_SIGMA, VIO_VEL, VIO_DRIFT = 0.05, 0.05, 0.01   # odometría visual-inercial (interior): ruido y deriva (ESTIMADO)
+VIO_YAW0, VIO_YAW = math.radians(1.0), math.radians(0.1)   # error de rumbo del VIO: inicial y por √m (ESTIMADO)
 RAIN = {"no": dict(range=1.0, noise=1.0, drop=0.0, gps=1.0, cam=5.0, drag=1.0),
         "moderada": dict(range=0.7, noise=1.5, drop=0.05, gps=1.2, cam=4.0, drag=1.08),
         "fuerte": dict(range=0.5, noise=2.0, drop=0.12, gps=1.4, cam=3.0, drag=1.15)}
@@ -168,6 +171,10 @@ class Sensors:
         self.vio_drift = np.zeros(3)
         self._vio_dir = None
         self._vio_last = None
+        # error de rumbo del VIO, solo para encajar los ecos con el mapa (dron/localization.py); con su propio generador:
+        # no cambia ningún otro ruido del vuelo
+        self._yaw_rng = np.random.default_rng([seed, 77])
+        self.vio_yaw = float(self._yaw_rng.normal(0, VIO_YAW0 * self.m)) if self.m > 0 else 0.0
         self.np_rng = np.random.default_rng(seed)
         self.last_gps: Optional[np.ndarray] = None
         self.last_rays: List[Dict] = []
@@ -250,6 +257,7 @@ class Sensors:
         ds = float(np.linalg.norm(p - self._vio_last))
         self._vio_last = p.copy()
         k = VIO_DRIFT * self.m
+        self.vio_yaw += float(self._yaw_rng.normal(0, 1)) * VIO_YAW * self.m * math.sqrt(ds)
         self.vio_drift = self.vio_drift + self._vio_dir * k * ds + np.array([self._n(0.3 * VIO_DRIFT * ds)
                                                                                for _ in range(3)])
         return p + self.vio_drift + np.array([self._n(VIO_SIGMA) for _ in range(3)])

@@ -34,6 +34,7 @@ from .planning import ClearanceGrid, astar, MARGIN
 from . import indi, pilots, tuning
 from .search import SEARCH_MODES, Searcher, make_area
 from .target import EvaderMotion
+from .localization import MAX_DEPTH, KnownMap, MapLocalizer
 from .sensors import NOISE_LEVELS, RAIN, VIO_SIGMA, Sensors, clearance_below, depth_sectors
 from .wind import Wind
 from .world import CEILING, LENGTH, WIDTH, make_world
@@ -60,6 +61,7 @@ def _load_autotune():
 
 AUTOTUNE = _load_autotune()   # física por defecto (DRON_PHYSICS=simple: la de antes)
 GATE_CAMERA = __import__("os").environ.get("DRON_GATE_CAMERA", "1") != "0"   # 0: sin la cámara de la puerta
+LOCALIZE = __import__("os").environ.get("DRON_LOC", "1") != "0"               # 0: interior con el VIO a secas (sin mapa)
 
 
 def make_flyable_world(level, seed, radius, goal_kind="suelo", terrain="plano", density="normal", race=False,
@@ -152,6 +154,10 @@ class Simulation:
         self.sensors.vio = self.localization == "vio"
         self.est = Estimator(self.drone.p.copy(), VIO_SIGMA if self.sensors.vio else self.prof.gps_sigma,
                              NOISE_LEVELS[noise])
+        # y su deriva se corrige encajando los ecos con el mapa conocido (dron/localization.py; DRON_LOC=0 la quita)
+        # (con mapa desconocido no: encajar con lo que él mismo va viendo solo quitaba un 25 % de la deriva)
+        self.localizer = MapLocalizer(KnownMap(self.world)) if LOCALIZE and self.sensors.vio and \
+            map_mode == "conocido" else None
         self.ctrl = PositionController(self.prof)
         self.map = OccupancyMap() if map_mode == "desconocido" else None
         # la cámara de profundidad construye el mapa (fase 2) y alimenta Collision Prevention (en los dos modos)
@@ -254,6 +260,23 @@ class Simulation:
             return (sum(d.f) / d.m_ctrl) * d.z_body
         return d.thrust * d.z_body
 
+    def _localize(self, r):
+        """Encaja los ecos de este barrido con el mapa y corrige la posición estimada (ver dron/localization.py). El dron
+        orienta los ecos con el rumbo del VIO, que también se va: el error entra aquí y el localizador lo estima."""
+        c, s = math.cos(self.sensors.vio_yaw), math.sin(self.sensors.vio_yaw)
+        rays = r.get("rays", [])                   # cada sensor, cuando llega (no siempre coinciden)
+        D = [np.array([x["dir"] for x in rays]).reshape(-1, 3)]
+        dist = [np.array([x["dist"] for x in rays])]
+        for dep in (r["depth"], r["depth_down"]) if "depth" in r else ():
+            k = max(1, 2 * len(dep["dist"]) // MAX_DEPTH)       # submuestreada
+            D.append(np.asarray(dep["dirs"])[::k])
+            dist.append(np.where(dep["dist"] < dep["max"] - 1e-3, dep["dist"], np.inf)[::k])
+        D, dist = np.concatenate(D), np.concatenate(dist)
+        D = np.stack([c * D[:, 0] - s * D[:, 1], s * D[:, 0] + c * D[:, 1], D[:, 2]], 1)
+        x = self.localizer.scan(self.est.p.copy(), D, dist, self.sensors.range)
+        if x is not None:
+            self.est.x[:3] += x
+
     def _drop(self):
         """La carga útil cae: menos masa e inercia reales (el empuje máximo en newtons no cambia)."""
         d, b = self.drone, self.base_prof
@@ -324,7 +347,13 @@ class Simulation:
             if self.map is not None:  # el rastreador GNSS también da la altura (1,5 veces menos precisa)
                 r["target_z"] = self.world.goal_at(self.t)[2] + self.sensors.rng.gauss(0, 1.5 * s)
         if "gps_pos" in r:
-            est.gps(r["gps_pos"], r["gps_vel"])
+            pos = r["gps_pos"]
+            if self.localizer is not None:
+                self.localizer.moved(pos)
+                pos = self.localizer.correct(pos)
+            est.gps(pos, r["gps_vel"])
+        if self.localizer is not None and ("rays" in r or "depth" in r) and not d.on_ground:
+            self._localize(r)
         if "baro" in r:
             est.baro(r["baro"])
         if "depth" in r:

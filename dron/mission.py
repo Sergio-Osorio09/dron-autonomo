@@ -105,6 +105,8 @@ NAVRL_AMIS = __import__("os").environ.get("DRON_NAVRL_AMIS", "1") != "0"     # N
 NAVRL_CAM = __import__("os").environ.get("DRON_NAVRL_CAM", "1") != "0"       # NavRL: ve los sectores de la cámara
 NAVRL_ALT = __import__("os").environ.get("DRON_NAVRL_ALT", "1") != "0"       # NavRL: seguir la altura del camino
 NAVRL_KZ = 1.5                                                               # 1/s, ganancia de altura
+TIGHT = __import__("os").environ.get("DRON_TIGHT", "1") != "0"                # bloqueado: planificar con menos margen
+TIGHT_M, TIGHT_N, TIGHT_V = (0.3, 0.1, -0.1), 4, 1.5   # márgenes que prueba, tras cuántos reintentos (0,5 s) y a qué m/s
 NAVRL_BLIND = 2.0                                                            # m/s hacia donde la cámara no mira
 REACT_RAMP = float(__import__("os").environ.get("DRON_REACT_RAMP", 0.0))   # rampa del reactivo (× aceleración)
 PN_N = float(__import__("os").environ.get("DRON_PN", 3.0))   # constante de la navegación proporcional (0 = sin ella)   # carrera: factor sobre la velocidad de bajada del fabricante al picar en diagonal hacia la meta
@@ -165,6 +167,8 @@ class Mission:
         self.map_replans = 0
         self.blocked = None   # punto donde espera si no encuentra camino
         self.blocked_t = 0.0
+        self.blocked_n = 0    # reintentos seguidos sin camino
+        self.tight = None     # margen reducido con el que ha encontrado camino estando bloqueado (ver _plan_tight)
         self.target_z = None  # altura del objetivo según su GNSS
         # lo que el dron CREE sobre la meta (sin búsqueda, la conoce; con búsqueda, lo que haya detectado)
         self.search = searcher
@@ -328,7 +332,7 @@ class Mission:
         if t - self.guide_t > 1.0:
             self.guide_t = t
             grid = self._space()[1]
-            cells = astar(grid, est_p, goal, self.prof.radius + self.P["margin"])
+            cells = astar(grid, est_p, goal, self.prof.radius + self._mm())
             self.guide = None if cells is None else np.array([grid.center(c) for c in cells] + [goal])
         if self.guide is None or len(self.guide) < 2:
             return None
@@ -593,7 +597,9 @@ class Mission:
             agl = max(CRUISE_AGL, self.dash_agl) if self.refine else CRUISE_AGL
             goal = np.array([self.pad_est[0], self.pad_est[1], self.pad_z_est + agl])
             v, end = min(self._cruise(), self.v_sense), 0.0
-        mm = self.P["margin"]
+        mm = self._mm()
+        if self.tight is not None:
+            v = min(v, TIGHT_V)
         new = self._planner(space, grid, prof, p_est, goal, v, end, self.margin, v0, pre, min_margin=mm) \
             if pre is not None else None
         if new is None:
@@ -608,6 +614,25 @@ class Mission:
         self.t0 = t
         self.phase = "carrera" if self.mode == "carrera" else "crucero"
         return True
+
+    def _mm(self):
+        """Margen mínimo exigido al planificar: el del dron, o el reducido si estaba bloqueado."""
+        return self.P["margin"] if self.tight is None else self.tight
+
+    def _plan_tight(self, t, est_p):
+        """Lleva TIGHT_N reintentos sin camino: prueba con menos margen, y despacio. En el almacén estrecho (pasillos de
+        2,4 m) al X650 le sobran 0,68 m por lado y se le piden 0,6; con el mapa que construye, de celdas de 1 m, el
+        pasillo se cerraba según dónde cayera la rejilla y se quedaba flotando a unos metros de una plataforma que ya
+        había visto hasta agotar el tiempo (9 de 30 vuelos). Collision Prevention sigue detrás."""
+        if not TIGHT or self.phase != "crucero" or self.blocked_n < TIGHT_N:
+            return False
+        for m in TIGHT_M:
+            if m < self.P["margin"]:
+                self.tight = m
+                if self._plan(t, est_p):
+                    return True
+        self.tight = None
+        return False
 
     # ------------------------------------------------------------------ búsqueda (fase 3)
     def _next_search(self, t, est_p):
@@ -845,7 +870,7 @@ class Mission:
         P = P[np.linalg.norm(P - est_p, axis=1) > self.prof.radius + 1.0]
         if not len(P):
             return True
-        return bool((self.map.grid().clearance_many(P) >= self.prof.radius + 0.5 * self.P["margin"]).all())
+        return bool((self.map.grid().clearance_many(P) >= self.prof.radius + min(0.5 * self.P["margin"], self._mm() - 0.05)).all())
 
     def reference(self, t, est_p, est_v, readings):
         """(p_ref, v_ref, a_ref, yaw_ref) para el control."""
@@ -1016,8 +1041,9 @@ class Mission:
         if self.blocked is not None and self.phase in ("crucero", "carrera", "búsqueda", "confirmación"):
             if t - self.blocked_t > 0.5:
                 self.blocked_t = t
-                if self._plan(t, est_p):
-                    self.blocked = None
+                self.blocked_n += 1
+                if self._plan(t, est_p) or self._plan_tight(t, est_p):
+                    self.blocked, self.blocked_n = None, 0
                 elif self.phase == "búsqueda":           # ese punto ya no es alcanzable: buscar por otro sitio
                     self.search.reject(self.search_goal)
                     if self._next_search(t, est_p):
