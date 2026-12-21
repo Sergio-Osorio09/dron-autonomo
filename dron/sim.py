@@ -61,6 +61,7 @@ def _load_autotune():
 
 AUTOTUNE = _load_autotune()   # física por defecto (DRON_PHYSICS=simple: la de antes)
 GATE_CAMERA = __import__("os").environ.get("DRON_GATE_CAMERA", "1") != "0"   # 0: sin la cámara de la puerta
+FLOOR_CAM = __import__("os").environ.get("DRON_FLOOR_CAM", "1") != "0"         # altura mínima: lo que se mide debajo
 LOCALIZE = __import__("os").environ.get("DRON_LOC", "1") != "0"               # 0: interior con el VIO a secas (sin mapa)
 
 
@@ -164,6 +165,7 @@ class Simulation:
         self.sensors.depth_on = self.map is not None or collision_prevention
         self._sectors = []
         self._below = math.inf
+        self._under = 0.0            # libre medido justo debajo (0: no se sabe)
         self.searcher = None
         self.max_time = MAX_TIME
         if search != "no":
@@ -368,6 +370,7 @@ class Simulation:
             slope = min(1.2 * max(0.0, -vz) / max(vh, 1.0), 2.0)
             self._sectors = depth_sectors(r["depth"], band, band + max(0.0, -vz) * 0.8, ground, slope)
             self._below = clearance_below(r["depth_down"], band, est.v[:2] * 0.6)
+            self._under = min(clearance_below(r["depth_down"], self.prof.radius + 0.3), ground or 0.0)   # sin eco: 0
             if vz < -0.5:
                 # bajando en diagonal, también lo que ve la cámara FRONTAL debajo de la senda en el próximo 1,2 s: la
                 # inferior no ve la azotea que tiene 7 m por delante. Así deja de bajar y la sobrevuela, en vez de
@@ -416,6 +419,11 @@ class Simulation:
             else:  # la superficie que ha visto (debajo, y delante hasta 2 m por encima de su altura)
                 floor = max(self.map.surface(est.p[0], est.p[1], est.p[2]),
                             self.map.surface(ahead[0], ahead[1], est.p[2] + 2.0)) + 1.0
+                if FLOOR_CAM and m.reactive and math.hypot(est.v[0], est.v[1]) < 1.0:
+                    # parado o bajando en vertical manda lo que miden AHORA el telémetro y la cámara inferior: el mapa
+                    # propio va corrido con la deriva y ponía una estantería debajo del dron, que se quedaba flotando
+                    # justo encima de la plataforma con 5,5 m libres
+                    floor = min(floor, est.p[2] - self._under + 1.0)
             if p_ref[2] < floor:
                 p_ref = p_ref.copy()
                 p_ref[2] = floor

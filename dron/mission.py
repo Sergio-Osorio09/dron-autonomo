@@ -107,6 +107,9 @@ NAVRL_ALT = __import__("os").environ.get("DRON_NAVRL_ALT", "1") != "0"       # N
 NAVRL_KZ = 1.5                                                               # 1/s, ganancia de altura
 TIGHT = __import__("os").environ.get("DRON_TIGHT", "1") != "0"                # bloqueado: planificar con menos margen
 TIGHT_M, TIGHT_N, TIGHT_V = (0.3, 0.1, -0.1), 4, 1.5   # márgenes que prueba, tras cuántos reintentos (0,5 s) y a qué m/s
+TIGHT_GUIDE = __import__("os").environ.get("DRON_TIGHT_GUIDE", "1") != "0"    # lo mismo en el camino de los pilotos guiados
+LOOK_STEEP = float(__import__("os").environ.get("DRON_LOOK_STEEP", 4.0))      # m: punto de mira máximo en tramos empinados
+PAD_GOAL = __import__("os").environ.get("DRON_PAD_GOAL", "1") != "0"          # pilotos sin replanificar: ir a donde ve la meta
 NAVRL_BLIND = 2.0                                                            # m/s hacia donde la cámara no mira
 REACT_RAMP = float(__import__("os").environ.get("DRON_REACT_RAMP", 0.0))   # rampa del reactivo (× aceleración)
 PN_N = float(__import__("os").environ.get("DRON_PN", 3.0))   # constante de la navegación proporcional (0 = sin ella)   # carrera: factor sobre la velocidad de bajada del fabricante al picar en diagonal hacia la meta
@@ -153,6 +156,7 @@ class Mission:
         self.sprint, self.sprint_t, self.sprint_dist = False, -1.0, 0.0   # a velocidad máxima: ve la meta
         self.ram, self.ram_clear = False, False                           # embestida (ver RAM)
         self.pad_est = self.pad.copy()
+        self.pad_seen = False                # ¿la ha visto ya la cámara inferior?
         self.traj = None
         self.t0 = 0.0
         self.hold = None
@@ -168,6 +172,7 @@ class Mission:
         self.blocked = None   # punto donde espera si no encuentra camino
         self.blocked_t = 0.0
         self.blocked_n = 0    # reintentos seguidos sin camino
+        self.guide_n, self.guide_tight = 0, False   # lo mismo para el camino de los pilotos guiados (_guide_point)
         self.tight = None     # margen reducido con el que ha encontrado camino estando bloqueado (ver _plan_tight)
         self.target_z = None  # altura del objetivo según su GNSS
         # lo que el dron CREE sobre la meta (sin búsqueda, la conoce; con búsqueda, lo que haya detectado)
@@ -333,12 +338,25 @@ class Mission:
             self.guide_t = t
             grid = self._space()[1]
             cells = astar(grid, est_p, goal, self.prof.radius + self._mm())
+            # sin camino dos veces seguidas: con menos margen y despacio, como en _plan_tight
+            self.guide_n = self.guide_n + 1 if cells is None else 0
+            self.guide_tight = False
+            if TIGHT_GUIDE and self.guide_n >= 2:
+                for m in TIGHT_M:
+                    cells = astar(grid, est_p, goal, self.prof.radius + m) if m < self.P["margin"] else None
+                    if cells is not None:
+                        self.guide_tight, self.guide_n = True, 1       # el siguiente fallo vuelve a probar
+                        break
             self.guide = None if cells is None else np.array([grid.center(c) for c in cells] + [goal])
         if self.guide is None or len(self.guide) < 2:
             return None
         dd = np.linalg.norm(self.guide - est_p, axis=1)
         i = int(np.argmin(dd))                                 # dónde está sobre el camino
         ahead = np.nonzero(dd[i:] >= look)[0]
+        if look > LOOK_STEEP and (np.abs(self.guide[i:i + (ahead[0] + 1 if len(ahead) else len(dd)), 2] - est_p[2]) > 2.5).any():
+            # el camino baja (o sube) mucho antes del punto de mira: más cerca. Con 6 m, más que lo que hay que bajar a un
+            # pasillo, la mira pasaba ya por el fondo y el dron iba y venía sin entrar por el hueco (8 de 60 vuelos)
+            ahead = np.nonzero(dd[i:] >= LOOK_STEEP)[0]
         # lo más alto del camino de aquí al punto de mira (altura que sigue el piloto neuronal, ver _navrl), sin lo que
         # ya tiene encima o debajo (a menos de 1 m en horizontal): contándolo, se quedaba flotando sobre la meta
         tramo = self.guide[i:i + (ahead[0] + 1 if len(ahead) else len(self.guide))]
@@ -360,6 +378,11 @@ class Mission:
             self._rays = readings.get("rays", [])
         all_rays = self._rays
         goal = self.traj.P[-1]
+        if PAD_GOAL and self.pad_seen and self.phase == "crucero":
+            # la plataforma, donde la VE: el final de la trayectoria es de cuando despegó y el dron ya se ha ido ~1 m. En
+            # el almacén estrecho ese punto caía encima de la estantería y se quedaba flotando sobre ella, a 1 m de una
+            # plataforma que tenía bien situada (todos los atascos vistos de navrl_x650). El clásico ya replanificaba
+            goal = np.array([self.pad_est[0], self.pad_est[1], goal[2]])
         d = goal - est_p
         dist = float(np.linalg.norm(d))
         zero = np.zeros(3)
@@ -377,9 +400,11 @@ class Mission:
                     u, target = da / na, aim
         acc = self.prof.acc_hor
         spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * acc * dist))
+        if self.pilot.planner == "navrl" and NAVRL_AMIS:   # frenar al final con la aceleración de misión (la ajustada)
+            spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * self.a_mis * dist))
+        if self.guided and self.guide_tight:
+            spd = min(spd, TIGHT_V)
         if self.pilot.planner == "navrl":
-            if NAVRL_AMIS:                    # frenar al final con la aceleración de misión (la ajustada del dron)
-                spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * self.a_mis * dist))
             return self._navrl(t, est_p, est_v, readings, target, u, spd, all_rays)
         rays = [r for r in all_rays if abs(r["dir"][2]) < 0.5 and r["dist"] < G["radius"]]
         rep = np.zeros(3)
@@ -889,6 +914,7 @@ class Mission:
         # la cámara inferior ve la plataforma: mejor estimación relativa
         if "pad_rel" in readings and self.precision and self.pad_est is not None:
             self.pad_est += (est_p[:2] + readings["pad_rel"] - self.pad_est) * 0.2
+            self.pad_seen = True
         zero = np.zeros(3)
         if self.phase == "en tierra":
             self.phase = "despegue"

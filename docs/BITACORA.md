@@ -18,6 +18,43 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (3) · Atascos de los pilotos guiados en el pasillo estrecho
+
+**Hecho** (`dron/mission.py`, `dron/sim.py`; pilotos guiados: híbrido, `navrl` y `navrl_x650`). Causas vistas siguiendo
+los vuelos uno a uno, cada una con su interruptor:
+- **Destino viejo** (`DRON_PAD_GOAL`): iban al final de la trayectoria calculada al despegar aunque la cámara ya hubiera
+  situado la plataforma; con ~1 m de deriva ese punto caía sobre la estantería. Ahora van a donde la ven, como el clásico.
+- **Suelo fantasma** (`DRON_FLOOR_CAM`): encima de la plataforma, con 5,5 m libres medidos, no bajaban: la altura mínima
+  salía del mapa propio, corrido por la deriva. Parados o bajando en vertical, manda lo que se mide debajo.
+- **Margen** (`DRON_TIGHT_GUIDE`): sin camino, prueban con menos margen y a 1,5 m/s, como `_plan_tight`. Corrige la
+  entrada anterior: se descartó porque, con el destino mal puesto, no podía ayudar.
+- **Mira demasiado larga** (`DRON_LOOK_STEEP`): con 6 m (`navrl_x650`), más que lo que hay que bajar al pasillo, la mira
+  pasaba ya por el fondo y el dron iba y venía sin entrar. En tramos empinados, 4 m.
+- 2 pruebas nuevas en `tests/test_localization.py` (76 en total, pasan).
+
+**Medido** (X650, 60 semillas nuevas por casilla; éxito y choques, antes → ahora). `navrl_x650` con la semilla 17000; los
+demás, con la 15000 (el cuarto arreglo no les afecta: su mira ya es de 4 m):
+
+| escenario | navrl_x650 | híbrido | NavRL ×3 |
+|---|---|---|---|
+| almacén 2,4 m, desconocido | 37 → 59 (0 → 1) | 21 → 34 (18 → 20) | 45 → 60 (0 → 0) |
+| almacén 3,6 m, desconocido | 55 → 59 (0 → 0) | 52 → 55 (6 → 5) | – |
+| almacén 2,4 m, conocido | 59 → 60 (0 → 0) | 43 → 43 (6 → 7) | – |
+| almacén 3,6 m, conocido | 59 → 59 (0 → 0) | 57 → 58 (3 → 2) | – |
+| bosque máx. | 59 → 60 (1 → 0) | 58 → 58 (2 → 2) | – |
+| interfaz / ciudad | 60 → 60 los dos | 60 → 60 los dos | – |
+
+- `navrl_x650` no pierde ningún vuelo que antes llegara; el híbrido pierde 4 y gana 21.
+- El clásico no cambia (56/60 en el estrecho desconocido, vuelos idénticos). `DRON_TUNED=0`, red, estrecho desconocido: 58/60.
+
+**Descartado:** darle al híbrido el control de altura de la red (choques 5 → 10 de 30 con mapa conocido).
+
+**Lección:** un arreglo que "no ayuda" puede estar tapado por otro fallo más gordo: hay que volver a probarlo después.
+
+**Pendiente:** el híbrido en pasillos de 2,4 m (20 choques de 60): los campos de potencial lo empujan contra la
+estantería de enfrente; no se arregla con parches. Roces por encima de las estanterías: al inclinarse mucho pierde ~0,5 m
+y la A* solo le deja 0,6 m (semilla 9013, `navrl_x650`).
+
 ## 2026-12-21 (2) · Localización en el almacén
 
 **Hecho:**

@@ -82,3 +82,26 @@ def test_blocked_drone_tries_a_smaller_margin():
     while not s.done:
         s.step(0.2)
     assert s.status == "success" and s.mission.tight in mission.TIGHT_M
+
+
+def test_guided_pilot_goes_where_it_sees_the_pad():
+    """Mapa desconocido (deriva sin corregir): la red iba al destino calculado al despegar, ya a ~1 m, y se quedaba
+    flotando sobre la estantería con la plataforma a la vista. Ahora va a donde la ve."""
+    s = Simulation(seed=9011, pilot="navrl_x650", level="almacen", density="máxima", map_mode="desconocido")
+    while not s.done:
+        s.step(0.2)
+    assert s.status == "success" and s.mission.pad_seen
+    assert np.linalg.norm(s.mission.traj.P[-1][:2] - s.mission.pad_est) > 0.5      # el destino del despegue, corrido
+
+
+def test_aim_point_stays_close_on_steep_segments():
+    """Un camino que baja 4,5 m a un pasillo y sigue por él: con la mira a 6 m, el punto quedaba ya al fondo, más allá del
+    hueco. En tramos empinados se acerca a 4 m; en llano se queda donde dice el piloto."""
+    s = Simulation(seed=9011, pilot="navrl_x650", level="almacen", density="máxima", map_mode="desconocido")
+    m, p = s.mission, np.array([50.0, 30.0, 7.0])
+    m.guide_t = 1e9                                            # sin recalcular el camino: se prueba con uno a mano
+    baja = [[50.0, 30.0, z] for z in np.arange(7.0, 2.4, -0.5)]
+    m.guide = np.array(baja + [[50.0 + x, 30.0, 2.5] for x in range(1, 12)])
+    assert np.linalg.norm(m._guide_point(0.0, p, m.guide[-1], 6.0) - p) < 4.6
+    m.guide = np.array([[50.0 + x, 30.0, 7.0] for x in range(12)])
+    assert np.linalg.norm(m._guide_point(0.0, p, m.guide[-1], 6.0) - p) >= 6.0
