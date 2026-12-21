@@ -111,7 +111,53 @@ sensores no era el límite (PLAN_MEJORAS), así que allí no es prioridad.
   Lepton) en `docs/HARDWARE.md`.
 - La confirmación con filtro M de N que ya tenemos (lección 3h) es lo mismo que hacen ("filtros de seguimiento").
 
-## 5. Resumen: qué haríamos y en qué orden
+## 5. Hugging Face y pilotos con IA (búsqueda del 20-12-2026, noche)
+
+**Lo que hay en Hugging Face.** Mucha percepción y casi nada de pilotaje. Unos 1250 modelos con "drone" y 170 con
+"uav"; casi todos son detectores y segmentadores de imagen aérea (YOLO, SegFormer, DETR) o modelos de lenguaje con
+"drone" en el nombre. De pilotaje solo hay unas políticas de enjambre con aprendizaje por refuerzo de 2022
+(andrewzhang505/quad-swarm-rl, del proyecto quad-swarm-rl de la USC) y trabajos de estudiantes, como
+[claire-drone-residual-ppo](https://huggingface.co/capstone2026d17A/claire-drone-residual-ppo) (UCSD): una red PPO que
+suma una corrección acotada al PID de un Iris en Isaac Sim (error 0,10 frente a 0,48 m con viento; solo simulado y con
+una semilla). Los conjuntos de datos útiles para nosotros son de percepción (fase 5): DroneVehicle, Dronescapes,
+imágenes térmicas. **Los grupos serios publican el pilotaje en arXiv y GitHub, no en Hugging Face** (allí solo están
+las fichas de sus artículos).
+
+**Lo serio, fuera de Hugging Face:**
+- **RAPTOR** ([arXiv 2509.11481](https://arxiv.org/abs/2509.11481), NYU, 2025;
+  [código](https://github.com/rl-tools/raptor)): una sola red diminuta (≈2000 parámetros, recurrente) que pilota
+  cualquier cuatrimotor de 32 g a 2,4 kg sin reentrenar: destilada de 1000 "profesores" y adapta en milisegundos a un
+  dron que no ha visto. Sustituye al lazo interno (lo que en nosotros hacen PX4 + INDI).
+- **MonoRace** ([arXiv 2601.15222](https://arxiv.org/abs/2601.15222), TU Delft, campeón de A2RL 2025): una cámara y
+  una IMU, hasta 28 m/s (100 km/h); ganó a las demás IA y a tres campeones humanos. Su controlador neuronal (G&CNet,
+  PPO) está publicado con los pesos y el código C para el dron
+  ([tudelft/optimal_quad_control_RL](https://github.com/tudelft/optimal_quad_control_RL)).
+- **GustPilot** ([arXiv 2603.19966](https://arxiv.org/abs/2603.19966), 2026): una red decide la velocidad y un **INDI**
+  la sigue: 94,7 % de éxito frente al 55 % con PID, con viento. Es nuestra arquitectura (planificador + INDI, hito 24),
+  con una red en lugar del A*; confirma que el INDI era la apuesta correcta.
+- **SUPER** ([HKU MaRS, Science Robotics 2025](https://github.com/hku-mars/SUPER)) y **FASTER** (MIT): cada
+  replanificación saca dos trayectorias, una rápida que se mete en lo desconocido y otra de respaldo dentro de lo ya
+  visto; si algo sale mal, sigue la de respaldo. Así no hace falta ir más lento de lo que dejan ver los sensores.
+
+**Qué nos frena hoy** (X650 ajustado, 12 vuelos como en la interfaz, 18 s de media): crucero 69 % del tiempo a 4,2 m/s
+de media (pide 4,8; máximo 7,7; tope 10,7); aterrizaje 18 %, despegue 7 %, aproximación 5 %. Es decir: **el control
+no es el cuello de botella** (sigue lo que se le pide); lo son la trayectoria (tramos cortos y curvas) y las maniobras
+verticales. Un piloto neuronal (RAPTOR, G&CNet) cambia el lazo interno: no nos haría más rápidos en la misión. Donde
+sí ganan las redes es en la carrera, volando al límite de la física.
+
+**Ideas para ir más rápido, por orden:**
+1. **Aterrizaje y despegue (30 % del vuelo).** Bajar en diagonal mientras se acerca (como el picado de la carrera,
+   `RACE_DIVE`) hasta 2-3 m sobre la plataforma y solo el final en vertical; despegar ya avanzando cuando no hay nada
+   encima. Idea nuestra, con los límites reales de PX4 (MPC_Z_V_AUTO_DN, MPC_LAND_SPEED). 2-4 h.
+2. **Trayectorias de tiempo mínimo** (MINCO/GCOPTER, Zhejiang, T-RO 2022, que usan EGO-Planner y SUPER; CPC de UZH):
+   optimizar a la vez la forma y la velocidad, en lugar de A* → Chaikin → perfil de velocidad. Las curvas se trazan
+   más abiertas y se frena menos. Es la fase 2 pendiente (B-splines). 1-2 días.
+3. **Trayectoria de respaldo** (SUPER/FASTER): poder ir por encima del límite de los sensores en mapas densos. Medio
+   día.
+4. **Pilotos neuronales** (RAPTOR, G&CNet): solo como experimento en la carrera, comparados en `eval/bench.py`. Rompen
+   la regla del proyecto (redes solo en percepción).
+
+## 6. Resumen: qué haríamos y en qué orden
 
 | Prioridad | Idea | De quién | Por qué para nosotros | Coste |
 |---|---|---|---|---|
@@ -121,3 +167,5 @@ sensores no era el límite (PLAN_MEJORAS), así que allí no es prioridad.
 | 4 | Trayectoria de respaldo en lo ya visto | HKU (SUPER), MIT (FASTER) | ir rápido en interiores sin arriesgar | 4-6 h |
 | — | NMPC | UZH | no mejora a DFBC + INDI con trayectorias factibles | no hacer |
 | — | Piloto neuronal (G&CNet) | TU Delft | gana carreras; el rescate pide vuelo clásico y explicable | solo como experimento |
+| 5 | Aterrizar en diagonal y despegar avanzando | nuestro (sección 5) | aterrizar y despegar son el 30 % del vuelo | 2-4 h |
+| 6 | Trayectorias de tiempo mínimo (MINCO) | Zhejiang, UZH | curvas más rápidas; es la fase 2 pendiente | 1-2 días |

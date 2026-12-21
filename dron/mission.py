@@ -205,8 +205,10 @@ class Mission:
         self.sprint_on = SPRINT and self.pilot.sprint
         self.terminal_on = TERMINAL and self.pilot.terminal
         self.confirm_in_flight = CONFIRM_IN_FLIGHT and self.pilot.confirm_in_flight
-        self.reactive = self.pilot.planner in ("reactivo", "hibrido")
-        self.guided = self.pilot.planner == "hibrido"          # reactivo con guía global (A* cada segundo)
+        self.reactive = self.pilot.planner in ("reactivo", "hibrido", "navrl")
+        # reactivo con guía global (A* cada segundo); NavRL también la sigue (su red solo ve 4 m)
+        self.guided = self.pilot.planner in ("hibrido", "navrl")
+        self.navrl_v, self.navrl_t = None, -1.0
         self.guide, self.guide_t = None, -1.0
         self.gains = dict(self.pilot.gains)
         self.P.update(pilots.RACE_DEFAULTS)
@@ -350,15 +352,18 @@ class Mission:
             self.react_arrived = True                          # llegada: la misión pasa a lo siguiente
             return goal.copy(), zero, zero
         u = d / dist
+        target = goal
         if self.guided:        # híbrido: hacia el punto de mira del camino A* (si lo hay), no en línea recta
             aim = self._guide_point(t, est_p, goal, G["look"])
             if aim is not None:
                 da = aim - est_p
                 na = float(np.linalg.norm(da))
                 if na > 0.3:
-                    u = da / na
+                    u, target = da / na, aim
         acc = self.prof.acc_hor
         spd = min(self.traj.v_cruise, math.sqrt(self.traj.end_speed ** 2 + 2 * 0.7 * acc * dist))
+        if self.pilot.planner == "navrl":
+            return self._navrl(t, est_p, est_v, readings, target, u, spd, all_rays)
         rays = [r for r in all_rays if abs(r["dir"][2]) < 0.5 and r["dist"] < G["radius"]]
         rep = np.zeros(3)
         front = math.inf
@@ -418,6 +423,22 @@ class Mission:
                 v = base + dv * (step / ndv)
             self._react_t, self._react_v = t, v.copy()
         return est_p.copy(), v, zero
+
+    def _navrl(self, t, est_p, est_v, readings, target, u, spd, rays):
+        """PILOTO NEURONAL (dron/navrl.py): la red de NavRL decide la velocidad horizontal hacia el punto de mira del
+        camino A*, con las lecturas de los telémetros. Decide con cada lectura nueva (20 Hz; su demo, a 10 Hz) y
+        mantiene la decisión entre medias. La altura y la frenada al final del tramo siguen siendo las de la misión;
+        Collision Prevention sigue detrás, como con cualquier piloto."""
+        from . import navrl
+        G = self.gains
+        if self.navrl_v is None or "rays" in readings or t - self.navrl_t > 0.2:
+            self.navrl_t = t
+            self.navrl_v = navrl.velocidad(est_p, est_v, target, rays, G["escala"], (LENGTH, WIDTH), self.margin)
+        vxy = self.navrl_v.copy()
+        n = float(np.linalg.norm(vxy))
+        if n > spd:                                            # frenar al final del tramo (como el reactivo)
+            vxy *= spd / n
+        return est_p.copy(), np.array([vxy[0], vxy[1], u[2] * spd]), np.zeros(3)
 
     def _dwa(self, v, u, est_v, rays, fresh):
         """Ventana dinámica (ver DWA): de las direcciones cercanas a la de `v`, la que más avanza hacia `u` después de

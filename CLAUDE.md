@@ -1,8 +1,9 @@
 # Dron autónomo: guía para agentes
 
 Proyecto autocontenido en esta carpeta. No toques nada fuera de `dron-autonomo/`: la carpeta padre `Laya/` aloja
-otros proyectos (`laya-2048`, `laya-drone`). Este proyecto NO usa Laya ni redes neuronales: son algoritmos
-clásicos de robótica como los de drones reales.
+otros proyectos (`laya-2048`, `laya-drone`). Este proyecto NO usa Laya: son algoritmos clásicos de robótica como
+los de drones reales. La única red neuronal que pilota es el EXPERIMENTO `navrl` (plan de IA, fase 2, decidido por el
+usuario el 20-12-2026): no es el piloto por defecto y siempre lleva detrás Collision Prevention.
 
 Lee primero `docs/CONTEXTO.md`, que tiene la arquitectura, los datos reales, las lecciones aprendidas y el plan de fases.
 **En un chat nuevo, empieza por la última entrada de `docs/BITACORA.md`** (memoria del proyecto, sesión a sesión) y
@@ -31,8 +32,10 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
   no lo ofrece y sus pruebas solo corren con `DRON_SWARM=1` (también el servidor).
 - Se entrena UN dron: el Holybro X650 (`params.TRAINING`, perfil `x650`, carga útil con `payload=`); los demás perfiles
   quedan para pruebas y comparaciones.
-- Los algoritmos de pilotaje elegibles están en `dron/pilots.py` (clásico, fábrica, híbrido); uno nuevo (p. ej. uno
-  evolucionado con un algoritmo genético) se registra ahí y se compara con `bench.py ... pilot=<clave>`.
+- Los algoritmos de pilotaje elegibles están en `dron/pilots.py` (clásico, fábrica, híbrido y el neuronal `navrl`);
+  uno nuevo (p. ej. uno evolucionado con un algoritmo genético) se registra ahí y se compara con
+  `bench.py ... pilot=<clave>`. `navrl` (`dron/navrl.py`) es la red ya entrenada de NavRL, en numpy (sin PyTorch);
+  `DRON_NAVRL_ESCALA` y `DRON_NAVRL_LOOK` prueban su escala y su punto de mira.
 - Los parámetros de seguridad y velocidad salen de `dron/tuning.py` (ajustados por dron, también la aceleración y el
   tirón de misión). Si cambias control o planificación, compara también con `DRON_TUNED=0` (los de fábrica) en el
   banco de pruebas; `DRON_TUNING='{"x650": {...}}'` prueba otros valores sin tocar el código.
@@ -42,7 +45,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 65 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 67 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min

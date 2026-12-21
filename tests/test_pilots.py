@@ -14,6 +14,33 @@ def test_each_pilot_lands(pilot):
     assert s.config["pilot"] == pilot
 
 
+def test_navrl_sees_our_rangefinders_from_the_goal_direction():
+    """NavRL (dron/navrl.py): sus 36 rayos empiezan en la dirección a la meta y giran a la izquierda, ven 4 m y la
+    geovalla cuenta como obstáculo. Su demo deja vacía la primera columna (−10°) y repite las otras tres."""
+    import math
+    import numpy as np
+    from dron import navrl
+    from dron.sensors import ray_dirs
+    yaw = 0.3
+    u = np.array([0.0, 1.0])                                    # meta hacia +y (90°)
+    rays = []
+    for label, d in ray_dirs(yaw):
+        ang = math.degrees(math.atan2(d[1], d[0]))
+        rays.append({"label": label, "dir": d, "dist": 2.5 if abs(ang - 91.2) < 5.1 else 12.0})
+    m = navrl.vista(np.array([50.0, 50.0, 2.0]), rays, u)
+    assert m.shape == (36, 4)
+    assert np.allclose(m[:, 0], 0.0)                            # columna de −10°: vacía
+    # el obstáculo, delante (hacia la meta): cada casilla toma el más cercano de los dos telémetros vecinos, así que
+    # el rayo de 87° cae en las de 90° y 80° (las nuestras están giradas con el dron)
+    assert np.allclose(m[0, 1:], 4.0 - 2.5) and np.allclose(m[35, 1:], 4.0 - 2.5)
+    assert np.allclose(m[1:35, 1:], 0.0)                        # nada más dentro de 4 m
+    m = navrl.vista(np.array([50.0, 2.0, 2.0]), [dict(r, dist=12.0) for r in rays], u, arena=(100.0, 100.0))
+    assert np.allclose(m[18, 1:], 4.0 - 2.0)                    # detrás (−y): la geovalla a 2 m
+    assert np.allclose(m[9, 1:], 0.0)                           # a la izquierda (−x): lejos
+    m = navrl.vista(np.array([50.0, 50.0, 2.0]), rays, u, escala=2.0)
+    assert np.allclose(m[0, 1:], 4.0 - 2.5 / 2)                 # el mundo encogido a la mitad
+
+
 def test_factory_pilot_uses_factory_params():
     s = Simulation(profile="mini", seed=1, pilot="fabrica")
     factory = tuning.params("mini", tuned=False)

@@ -14,6 +14,8 @@ dron y con qué parámetros.
             metros por delante en un camino A* sobre el mapa (recalculado cada segundo), como la navegación de ROS
             (move_base: planificador global + planificador local). El reactivo puro se perdía en los pasillos del
             almacén (8 de 12 fallos del Mini en validación); con la guía global no hay mínimos locales grandes.
+  navrl     Neuronal (fase 2 del plan de IA): como el híbrido, pero el planificador local es la red ya entrenada de
+            NavRL (dron/navrl.py). Experimento: la red se entrenó a 2 m/s y con 4 m de alcance.
   (reactivo) Reactivo puro (campos de potencial, Khatib 1986: la meta atrae, los obstáculos repelen, rodea si se
             atasca). RETIRADO como piloto elegible (26-09-2026): en validación no pasaba del 81-85 % de éxito (se
             atasca en pasillos en U y callejones, un límite de diseño que no arregla ningún ajuste) y el genético no
@@ -83,6 +85,12 @@ PILOTS: Dict[str, Pilot] = {
                      "A* sobre el mapa marca un punto de mira unos metros por delante; los campos de potencial "
                      "esquivan lo que haya (como la navegación de ROS: planificador global + local)",
                      planner="hibrido", gains=dict(REACTIVE_GAINS, look=4.0)),
+    "navrl": Pilot("navrl", "Neuronal NavRL (A* global + red local)",
+                   "Como el híbrido, pero el planificador local es la red de NavRL (Carnegie Mellon, RA-L 2025), "
+                   "entrenada con aprendizaje por refuerzo: decide la velocidad con los telémetros (dron/navrl.py)",
+                   planner="navrl",
+                   gains={"look": float(os.environ.get("DRON_NAVRL_LOOK", 4.0)),
+                          "escala": float(os.environ.get("DRON_NAVRL_ESCALA", 1.0))}),
 }
 
 

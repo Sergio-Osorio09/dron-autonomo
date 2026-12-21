@@ -18,6 +18,82 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-20 (noche, 4) · Fase 2: NavRL pilota en nuestro simulador
+
+**Hecho:**
+- Piloto nuevo `navrl` (`dron/pilots.py`, `dron/navrl.py`, `Mission._navrl`), como el híbrido: el A* marca un punto de
+  mira 4 m por delante y la red de NavRL decide la velocidad horizontal con nuestros 36 telémetros (remuestreados en la
+  dirección de la meta) y la geovalla como obstáculo. Altura, frenada al final del tramo y Collision Prevention, los de
+  la misión.
+- La red corre en numpy (`modelos/navrl.npz`, ~0,4 ms por decisión; `python -m dron.navrl` la regenera desde
+  `navrl.pt`): con PyTorch, cada proceso del banco cargaba ~2 GB de CUDA y con 12 se agotaba la memoria virtual (falló
+  la carga de su DLL). Coincide con la versión PyTorch (3e-6 m/s).
+- `DRON_NAVRL_ESCALA` (experimento): le enseña el mundo encogido y multiplica su respuesta; con 3 ve 12 m (nuestro
+  alcance) y vuela hasta 6 m/s. `DRON_NAVRL_LOOK`: punto de mira.
+- Prueba nueva de su vista en `tests/test_pilots.py` (67 pruebas pasan).
+
+**Medido** (X650, 60 semillas, semilla 4000; tiempo medio de los éxitos, éxito entre paréntesis si no es 60/60):
+
+| escenario | clásico | híbrido | NavRL ×1 | NavRL ×3 |
+|---|---|---|---|---|
+| interfaz | 18,4 s | 16,7 s | 35,0 s | 17,8 s (59) |
+| viento 8 + ráfagas | 17,6 s | 17,0 s | 34,8 s | 18,2 s |
+| bosque máx. | 27,2 s | 22,7 s (57) | 36,7 s (59) | 23,4 s |
+| ciudad | 20,2 s | 18,2 s | 35,9 s | 19,1 s |
+| defectos | 19,1 s | 17,7 s | 35,5 s | 18,9 s (59) |
+| carrera | 11,6 s | 10,7 s | 28,2 s | 12,7 s |
+| almacén | 31,8 s (59) | 26,9 s (57) | 48,9 s (58) | 25,8 s (57) |
+| almacén estrecho | 33,8 s (56) | 32,2 s (39) | 50,8 s (55) | 28,0 s (47) |
+
+**Decidido:** la red ajena funciona sin reentrenar: con escala 1 es tan segura como el clásico, pero va al doble de
+tiempo (su límite de 2 m/s). Con escala 3 iguala al clásico en tiempo y es más segura que el híbrido en lo estrecho
+(78 % frente a 65 % en el almacén estrecho; bosque 60/60 frente a 57/60), pero choca más que el clásico (8 en el
+almacén estrecho). No se adopta. Es la base para la fase 3: reentrenarla para el X650, con más alcance y más velocidad.
+
+**Pendiente:** fase 3 (reentrenamiento con PPO; antes, decidir el simulador de entrenamiento); probar `look` y escala
+2; ver los choques de NavRL ×3 (semilla 4048 en interfaz y defectos).
+
+## 2026-12-20 (noche, 3) · Partir de un modelo ya hecho: NavRL funciona en nuestro equipo
+
+**Hecho:**
+- El usuario planteó crear un modelo de IA propio que tome decisiones y, después, partir de uno ya hecho. El candidato
+  elegido es NavRL (Carnegie Mellon, RA-L 2025, licencia MIT): decide la velocidad a pedir entre obstáculos, el mismo
+  nivel que nuestro planificador, sin tocar PX4 ni el INDI.
+- Descargada solo su carpeta `quick-demos` (760 KB, commit `3725bcc`) en `externos/navrl/`. El repositorio completo
+  (~226 MB) no se clona en Windows: un archivo lleva ":" en el nombre.
+- Instalados torchrl 0.15.0, tensordict 0.15.7 y einops 0.8.2 (PyTorch 2.11 sin cambios). torchrl 0.15 renombró
+  `CompositeSpec` y `UnboundedContinuousTensorSpec`: el script los apoda sin tocar el código descargado.
+- `externos/navrl_puro.py`: la red reescrita en PyTorch puro, sin torchrl. `externos/navrl_original.py`: su demo sin
+  ventana, que compara con la reescritura.
+
+**Medido** (su mundo 2D de cilindros, 36 m, 20 semillas): el original llega 20/20, sin choques, en 19,3 s (1,9 m/s).
+La reescritura coincide con el original (diferencia máxima 6e-7 m/s) y decide en 0,26 ms en CPU. La red tiene 177.000
+parámetros.
+
+**Lección:** `CatTensors` de torchrl ordena las entradas. El orden real es rayos, obstáculos móviles y estado, no el
+que se lee en `ppo.py`. Con el orden escrito, la red solo llegaba en 2 de 20.
+
+**Decidido:** NavRL aporta la receta (red, entradas, PPO), no velocidad. Su salida está limitada a 2 m/s y sus 36 rayos
+solo ven 4 m: así el X650 solo frena a tiempo hasta ~5 m/s, y a 10,7 m/s necesita ~12 m. Para ir rápido hay que
+reentrenar la parte que lee los rayos.
+
+**Pendiente:** fase 2 (darle esa vista en nuestro simulador y registrarla como piloto `navrl` en `dron/pilots.py`);
+fase 3 (comparar con el clásico, 60 semillas). Un piloto neuronal cambia la regla "redes solo en percepción": lo
+decide el usuario.
+
+## 2026-12-20 (noche, 2) · Búsqueda en Hugging Face de pilotos con IA
+
+**Hecho:** búsqueda en Hugging Face, arXiv y GitHub de pilotos de drones con IA (sección 5 de `docs/INVESTIGACION.md`).
+"tAInyPilot" sigue sin aparecer.
+
+**Medido** (X650 ajustado): crucero 69 % del vuelo a 4,2 m/s de media; aterrizaje, despegue y aproximación, el 30 %.
+
+**Decidido:** un piloto neuronal (RAPTOR, G&CNet de MonoRace) cambia el lazo interno, que no es lo que nos frena; no
+nos haría más rápidos en la misión. GustPilot (red + INDI) confirma el INDI del hito 24.
+
+**Pendiente, por orden:** aterrizar en diagonal y despegar avanzando (30 % del vuelo); trayectorias de tiempo mínimo
+(MINCO, fase 2); trayectoria de respaldo (SUPER/FASTER); reentrenar clásico e híbrido con el X650 ajustado.
+
 ## 2026-12-20 (noche) · El X650 vuela un 16-23 % más rápido: no estaba ajustado
 
 **Hecho:**
