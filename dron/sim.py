@@ -61,6 +61,8 @@ def _load_autotune():
 
 AUTOTUNE = _load_autotune()   # física por defecto (DRON_PHYSICS=simple: la de antes)
 GATE_CAMERA = __import__("os").environ.get("DRON_GATE_CAMERA", "1") != "0"   # 0: sin la cámara de la puerta
+CP_MEM = float(__import__("os").environ.get("DRON_CP_MEM", 2.0))   # s que recuerda los puntos vistos cerca (0: no)
+MEM_SAFE = 0.2                 # m de margen, además del radio, con esos puntos
 FLOOR_CAM = __import__("os").environ.get("DRON_FLOOR_CAM", "1") != "0"         # altura mínima: lo que se mide debajo
 LOCALIZE = __import__("os").environ.get("DRON_LOC", "1") != "0"               # 0: interior con el VIO a secas (sin mapa)
 
@@ -165,6 +167,8 @@ class Simulation:
         self.sensors.depth_on = self.map is not None or collision_prevention
         self._sectors = []
         self._below = math.inf
+        self._odo = np.zeros(3)      # lo que se ha movido, integrando la velocidad estimada (sin saltos de posición)
+        self._mem, self._points = [], []   # memoria corta: puntos vistos cerca, y los que cuentan ahora
         self._under = 0.0            # libre medido justo debajo (0: no se sabe)
         self.searcher = None
         self.max_time = MAX_TIME
@@ -376,6 +380,9 @@ class Simulation:
                 # inferior no ve la azotea que tiene 7 m por delante. Así deja de bajar y la sobrevuela, en vez de
                 # intentar frenar en horizontal lo que no puede (a 9 m/s necesita 12 m)
                 self._below = min(self._below, clearance_below(r["depth"], band, est.v[:2] * 1.2, only_below=0.3))
+        self._odo = self._odo + est.v * DT
+        if CP_MEM > 0 and self.collision_prevention and m.mode != "carrera" and ("rays" in r or "depth" in r):
+            self._recent_points(r)
         if self.map is not None:  # el mapa se construye desde donde el dron CREE estar
             if "rays" in r:
                 self.map.insert(est.p, [x["dir"] for x in r["rays"]], [x["dist"] for x in r["rays"]], self.sensors.range)
@@ -457,7 +464,7 @@ class Simulation:
             if m.phase in FLIGHT_PHASES:
                 # en vuelo, la cámara de profundidad (en sectores, como PX4) ve lo que el anillo horizontal no ve:
                 # la copa de un árbol unos centímetros por debajo del plano de los telémetros
-                rays = rays + self._sectors
+                rays = rays + self._sectors + self._points
                 # y la visión inferior (con el rayo de abajo) limita la BAJADA sobre lo que haya debajo, con una
                 # distancia de seguridad pequeña para no estorbar a la puerta de meta, que está a 1 m del suelo
                 down = [x["dist"] for x in self.sensors.last_rays if x["label"] == "down"]
@@ -499,6 +506,41 @@ class Simulation:
             self.history = self.history[-600:]
         if self.t > self.max_time:
             self.status, self.cause = "timeout", "tiempo agotado"
+
+    def _recent_points(self, r):
+        """Memoria corta para Collision Prevention: los puntos que cámaras y telémetros han visto cerca en los últimos
+        CP_MEM segundos, llevados a la posición de ahora con la odometría. El borde de una estantería que queda al lado
+        y unos centímetros por debajo no lo ve NADIE en ese momento (el anillo pasa por encima, la cámara frontal mira
+        a otro lado y la inferior abarca 45°), pero al llegar sí se había visto: 11 de 11 roces revisados."""
+        new = []
+        if "rays" in r:
+            hit = [x for x in r["rays"] if x["dist"] < min(5.0, self.sensors.range - 0.1)]
+            if hit:
+                new.append(np.array([x["dir"] for x in hit]) * np.array([x["dist"] for x in hit])[:, None])
+        for k in ("depth", "depth_down"):
+            if k in r:
+                dep = r[k]
+                ok = np.isfinite(dep["dist"]) & (dep["dist"] < min(5.0, dep["max"] - 1e-3))
+                new.append(dep["dirs"][ok] * dep["dist"][ok, None])
+        self._mem = [q for q in self._mem if self.t - q[0] < CP_MEM]
+        if new:
+            self._mem.append((self.t, np.concatenate(new) + self._odo))
+        self._points = []
+        if not self._mem:
+            return
+        rel = np.concatenate([q[1] for q in self._mem]) - self._odo
+        safe = self.prof.radius + MEM_SAFE
+        vz = float(self.est.v[2])
+        dist = np.linalg.norm(rel, axis=1)
+        ok = (dist < 4.0) & (dist > 0.05) & (rel[:, 2] < safe + max(vz, 0.0)) & (rel[:, 2] > -safe + min(vz, 0.0))
+        rel, dist = rel[ok], dist[ok]
+        if not len(rel):
+            return
+        k = (np.degrees(np.arctan2(rel[:, 1], rel[:, 0])) // 10.0).astype(int) % 36     # el más cercano cada 10°
+        order = np.lexsort((dist, k))
+        for i in order[np.unique(k[order], return_index=True)[1]]:
+            self._points.append({"label": "memoria", "punto": True, "dir": tuple((rel[i] / dist[i]).tolist()),
+                                 "dist": float(dist[i]), "d_safe": safe})
 
     # ------------------------------------------------------------------ lo que sabe el dron (búsqueda)
     def _gate_now(self):

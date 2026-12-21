@@ -138,6 +138,9 @@ class PositionController:
         return t  # vector de empuje deseado (m/s²) en ejes del mundo
 
 
+CP_UP = __import__("os").environ.get("DRON_CP_UP", "1") != "0"   # el rayo frontal-superior solo cuenta si estorba
+
+
 def collision_prevention(v_sp, a_ref, rays, prof, v_now=None, clear_ahead: float = 0.0, P=None):
     """Limita la velocidad pedida en la dirección de cada rayo que ve un obstáculo cercano (PX4 CollisionPrevention).
 
@@ -175,8 +178,11 @@ def collision_prevention(v_sp, a_ref, rays, prof, v_now=None, clear_ahead: float
         mx, my, mz = wx / nw, wy / nw, wz / nw
     corridor = prof.radius + P.get("corridor", 0.6) + 0.05 * speed   # medio ancho del pasillo del sprint
     base = prof.radius + cp_margin
-    active = []
+    active, points = [], []
     for r in rays:
+        if r.get("punto") or (CP_UP and not sprint and r.get("label") == "front-up"):
+            points.append(r)                    # un punto suelto, no una pared: se mira al final (abajo)
+            continue
         ux, uy, uz = r["dir"]
         own = r.get("d_safe")
         dist = r["dist"]
@@ -223,6 +229,37 @@ def collision_prevention(v_sp, a_ref, rays, prof, v_now=None, clear_ahead: float
         # si YA va más rápido hacia el obstáculo de lo que permite frenar a tiempo, no basta con pedir menos
         # velocidad (el PID de velocidad frenaría flojo): se añade la deceleración necesaria para parar en el
         # espacio que queda, hasta la aceleración máxima del dron (un Matrice a 6 m/s chocaba contra el borde)
+        if closing > v_lim + 0.3:
+            need = (closing ** 2 - v_lim ** 2) / (2 * max(room, 0.3))
+            k = min(need, prof.acc_hor) + max(ax * ux + ay * uy + az * uz, 0.0)
+            ax, ay, az = ax - k * ux, ay - k * uy, az - k * uz
+    # puntos sueltos: los que acaba de ver debajo o al lado (sim._recent_points) y el eco del rayo que mira 35° hacia
+    # arriba. No son paredes perpendiculares al rayo: solo cuentan si el dron los va a barrer con la velocidad que ha
+    # quedado (los rayos lo desvían de lado) o con la que lleva. Como pared, el techo del almacén visto por el rayo
+    # frontal-superior hacía BAJAR al dron al avanzar (hasta 1 m, a la altura de las estanterías)
+    for r in points:
+        ux, uy, uz = r["dir"]
+        dist = r["dist"]
+        if dist >= reach - 1e-6:
+            continue
+        closing = wx * ux + wy * uy + wz * uz
+        safe = r.get("d_safe", base) + cp_react * max(closing, 0.0)
+        room = dist - safe
+        along = vx * ux + vy * uy + vz * uz
+        if room > 0:
+            n2, m2, w2 = vx * vx + vy * vy + vz * vz, nw * nw, r.get("d_safe", base) ** 2
+            hit = (along > 0 and dist * dist * (1.0 - along * along / max(n2, 1e-9)) < w2) or \
+                  (closing > 0 and dist * dist * (1.0 - closing * closing / max(m2, 1e-9)) < w2)
+            if not hit:
+                continue
+        v_lim = math.sqrt(2 * acc * room) if room > 0 else -min(1.5, -room * 3.0)
+        if along > v_lim:
+            k = along - v_lim
+            vx, vy, vz = vx - k * ux, vy - k * uy, vz - k * uz
+            a_along = ax * ux + ay * uy + az * uz
+            if a_along > 0:
+                ax, ay, az = ax - a_along * ux, ay - a_along * uy, az - a_along * uz
+        v_lim = max(v_lim, 0.0)
         if closing > v_lim + 0.3:
             need = (closing ** 2 - v_lim ** 2) / (2 * max(room, 0.3))
             k = min(need, prof.acc_hor) + max(ax * ux + ay * uy + az * uz, 0.0)

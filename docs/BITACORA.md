@@ -18,6 +18,43 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (4) · Roces con las estanterías: Collision Prevention
+
+**Causa** (11 choques del almacén seguidos uno a uno). NO era perder altura al inclinarse, como decía la entrada
+anterior, sino dos fallos de Collision Prevention:
+- **El techo empujaba al dron hacia abajo.** El rayo frontal-superior (35°) ve el techo al avanzar; tratado como una pared
+  perpendicular al rayo, frenaba también en vertical y lo hundía hasta la altura de las estanterías. Las 16 227 órdenes de
+  bajar sin pedirlo (24 vuelos) venían de ese rayo; sin él, el hundimiento mediano pasa de 0,89 a 0,39 m.
+- **Olvidaba lo que acababa de ver.** Un borde al lado y 0-0,5 m por debajo a menudo no lo ve nadie en ese instante (el
+  anillo pasa por encima, la cámara frontal mira a otro lado, la inferior abarca 45°). En los 11, algún sensor lo había visto.
+
+**Hecho** (para todos los pilotos y drones):
+- `DRON_CP_UP` (`dron/control.py`): ese rayo es un PUNTO, no una pared: solo cuenta si el dron lo va a barrer.
+- `DRON_CP_MEM` (`dron/sim.py`, `_recent_points`): memoria de 2 s de los puntos vistos a menos de 5 m, llevados con la
+  velocidad estimada (sin saltos de posición), con radio + 0,2 m. No se usa en carrera ni persecución (el objetivo se mueve
+  y la meta está cerca del suelo). `DRON_CP_MEM=0` la quita.
+- 2 pruebas nuevas en `tests/test_physics.py` (78 en total, pasan).
+
+**Medido** (60 semillas nuevas por casilla, desde la 21000; llegan y choques, antes → ahora; tiempo en los mismos vuelos):
+
+| almacén | clásico | navrl_x650 | híbrido |
+|---|---|---|---|
+| 2,4 m, desconocido | 57 → 58 (2 → 2), −4,1 s (no concluyente) | 58 → 58 (1 → 0), −6,2 s | 29 → 44 (20 → 4), −7,8 s |
+| 3,6 m, desconocido | 58 → 60 (2 → 0), −1,6 s | 60 → 60, −3,2 s | 55 → 59 (5 → 1), −8,3 s |
+| 2,4 m, conocido | 59 → 60 (1 → 0), −7,5 s | 60 → 60, −5,4 s | 45 → 53 (9 → 0), −8,6 s |
+| 3,6 m, conocido | 60 → 60, −5,2 s | 60 → 60, −5,1 s | 60 → 60, −5,7 s |
+
+- Matrice, almacén: 57 → 59 y 58 → 60 (choques 3 → 0 y 2 → 0). `DRON_TUNED=0`, estrecho desconocido: 51 → 54 (1 → 0).
+- Fuera del almacén no empeora nada: bosque, interfaz, ciudad, carrera, persecución y búsqueda (54 de 54 combinaciones al
+  100 % antes y ahora). Bosque: clásico y red, 59 → 60 los dos (1 → 0).
+- En las 30 comparaciones, choques 48 → 7.
+
+**Pendiente:**
+- Los 2 choques del clásico en el estrecho desconocido (semillas 21049 y 21053): los rayos oblicuos, tratados como paredes, lo
+  desvían de lado (se piden 0,4 m/s y salen 3,3 hacia el otro) y lo meten contra la estantería contraria.
+- El híbrido se encalla en el pasillo de al lado (12 de 60): choca menos, pero ahí sigue sin ser fiable.
+- La réplica de entrenamiento (`eval/entorno_navrl.py`) no tiene estos cambios: actualizarla antes de reentrenar.
+
 ## 2026-12-21 (3) · Atascos de los pilotos guiados en el pasillo estrecho
 
 **Hecho** (`dron/mission.py`, `dron/sim.py`; pilotos guiados: híbrido, `navrl` y `navrl_x650`). Causas vistas siguiendo
@@ -52,7 +89,7 @@ demás, con la 15000 (el cuarto arreglo no les afecta: su mira ya es de 4 m):
 **Lección:** un arreglo que "no ayuda" puede estar tapado por otro fallo más gordo: hay que volver a probarlo después.
 
 **Pendiente:** el híbrido en pasillos de 2,4 m (20 choques de 60): los campos de potencial lo empujan contra la
-estantería de enfrente; no se arregla con parches. Roces por encima de las estanterías: al inclinarse mucho pierde ~0,5 m
+estantería de enfrente; no se arregla con parches. (La causa que sigue era incorrecta: ver la entrada 4.) Roces por encima de las estanterías: al inclinarse mucho pierde ~0,5 m
 y la A* solo le deja 0,6 m (semilla 9013, `navrl_x650`).
 
 ## 2026-12-21 (2) · Localización en el almacén

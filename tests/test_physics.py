@@ -2,9 +2,10 @@ import math
 
 import numpy as np
 
-from dron.control import PositionController
+from dron.control import PositionController, collision_prevention
 from dron.dynamics import Multirotor
 from dron.params import G, PROFILES
+from dron.sim import Simulation
 from dron.wind import Wind
 import random
 
@@ -135,3 +136,44 @@ def test_collision_prevention_brakes_when_already_too_fast():
     v_lim = math.sqrt(2 * P["cp_acc"] * prof.acc_hor * room)
     assert v_sp[0] <= v_lim + 1e-9 and v_lim < 6.0          # pide menos velocidad...
     assert a[0] < 0                                          # ...y frena de verdad (prealimentación)
+
+
+def test_ceiling_echo_does_not_push_the_drone_down():
+    """El rayo que mira 35° hacia arriba ve el techo del almacén al avanzar en llano. Tratado como una pared, Collision
+    Prevention hacía BAJAR al dron hacia las estanterías; solo debe contar si el dron va hacia ese punto."""
+    prof = PROFILES["x650"]
+    e = math.radians(35)
+    d = 1.6 / math.sin(e)                                    # techo 1,6 m por encima
+    ray = {"label": "front-up", "dir": (math.cos(e), 0.0, math.sin(e)), "dist": d}
+    far = {"label": "0", "dir": (1.0, 0.0, 0.0), "dist": prof.sensor_range}
+    v = np.array([5.0, 0.0, 0.0])
+    out, _ = collision_prevention(v.copy(), np.zeros(3), [ray, far], prof, v)
+    assert out[2] == 0.0 and out[0] > 4.5
+    up = np.array([4.0, 0.0, 4.0 * math.tan(e)])             # subiendo justo hacia ese punto sí frena
+    out, _ = collision_prevention(up.copy(), np.zeros(3), [ray, far], prof, up)
+    assert np.linalg.norm(out) < 0.8 * np.linalg.norm(up)
+
+
+def test_remembers_the_shelf_edge_it_just_saw():
+    """El borde de una estantería al lado y 0,3 m por debajo no lo ve ningún sensor cuando el dron está junto a él, pero
+    acaba de verlo: lo recuerda 2 s, se mueve con él y Collision Prevention no deja ir hacia allí."""
+    s = Simulation(seed=1, profile="x650", level="almacen", density="máxima")
+    p = np.array([1.5, 0.0, -0.3])                           # 1,5 m al este del dron
+    n = float(np.linalg.norm(p))
+    seen = {"rays": [{"label": "0", "dir": tuple(p / n), "dist": n}]}
+    s._recent_points(seen)
+    s.t, s._odo = 1.0, np.array([0.5, 0.0, 0.0])             # 1 s después, medio metro más cerca y sin verlo
+    s._recent_points({})
+    assert len(s._points) == 1
+    q = s._points[0]
+    assert abs(q["dist"] * q["dir"][0] - 1.0) < 1e-6
+    far = {"label": "0", "dir": (1.0, 0.0, 0.0), "dist": s.prof.sensor_range}      # el anillo pasa por encima
+    side = np.array([3.0, 0.0, 0.0])
+    out, _ = collision_prevention(side.copy(), np.zeros(3), [far, q], s.prof, side)
+    assert out[0] < 1.8
+    away = np.array([0.0, 3.0, 0.0])                         # pasar de largo no se frena
+    out, _ = collision_prevention(away.copy(), np.zeros(3), [far, q], s.prof, away)
+    assert np.allclose(out, away)
+    s.t = 3.5                                                # pasados 2 s, lo olvida
+    s._recent_points({})
+    assert not s._points
