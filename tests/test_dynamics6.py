@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from dron.dynamics import Multirotor6DOF
-from dron.params import G, PROFILES
+from dron.params import G, PROFILES, with_payload
 from dron.world import make_world
 
 DT = 0.005
@@ -88,14 +88,39 @@ def test_x650_does_not_take_off_when_the_forecast_gust_is_above_its_limit():
     assert Simulation(profile="x650", wind_speed=12, gusts=0, seed=1).status == "flying"     # sin ráfagas
 
 
+def test_wind_limit_drops_with_payload():
+    """Con carga le queda menos empuje para inclinarse contra el viento, y más aún con la batería a media carga: el
+    límite de racha baja con los kilos (13 m/s sin carga, ~5 con 2,5 kg), y si no despega lo dice con la carga."""
+    from dron.sim import Simulation
+    lim = [Simulation(profile="x650", payload=kg, seed=1).gust_limit for kg in (0.0, 0.5, 1.0, 2.0, 2.5)]
+    assert lim[0] == 13.0 and lim[0] > lim[1] > lim[2] > lim[3] > lim[4] and 4.5 < lim[4] < 6.0
+    s = Simulation(profile="x650", payload=2.5, wind_speed=6, gusts=0, seed=1)
+    assert s.status == "grounded" and "2,5 kg" in s.cause
+    assert Simulation(profile="x650", payload=2.5, wind_speed=4, gusts=0, seed=1).status == "flying"
+
+
 def test_battery_sag_reduces_max_thrust_as_it_empties():
-    """La tensión baja con la descarga: el empuje máximo disponible cae del principio al final del vuelo."""
+    """La tensión baja con la descarga: el empuje máximo disponible cae del principio al final del vuelo. El nominal
+    del X650 es el del banco de T-Motor a 3,7 V/celda: con la batería llena da más, nunca más que a 4,2 V."""
     d = Multirotor6DOF(PROFILES["x650"], (20.0, 20.0, 0.0), 0.0)
     d.energy_wh = 0.0
     lleno = d._battery_factor()
     d.energy_wh = PROFILES["x650"].battery_wh * 0.9
     casi_vacio = d._battery_factor()
-    assert 0.95 < lleno <= 1.0 and casi_vacio < lleno - 0.1
+    assert 1.0 < lleno <= (4.2 / 3.7) ** 2 + 1e-9 and casi_vacio < lleno - 0.1
+
+
+def test_x650_hovers_holybro_max_takeoff_weight_at_70_percent():
+    """Holybro: el X650 despega con 6,3 kg al 70 % de acelerador. Con la batería llena, a tope de empuje (la tensión
+    cae por la corriente), en estacionario con 6,3 kg usa ~70 % del empuje que tiene."""
+    p = with_payload(PROFILES["x650"], 6.3 - PROFILES["x650"].mass)
+    d = Multirotor6DOF(p, (20.0, 20.0, 0.0), 0.0)
+    d.energy_wh = 0.0
+    d.thrust = G
+    hover = d._battery_factor()
+    for _ in range(30):                  # a tope: la corriente baja la tensión, y la tensión el empuje
+        d.thrust = p.twr * G * d._battery_factor()
+    assert 0.65 < 1.0 / (p.twr * hover) < 0.75 and 1.3 < p.twr * d._battery_factor() < 1.45
 
 
 def test_ground_effect_boosts_thrust_near_the_floor_only():

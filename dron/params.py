@@ -45,6 +45,8 @@ class Profile:
     acc_max: float = 0.0        # m/s², aceleración del sprint de carrera (0: la de acc_hor)
     gust_max: float = 0.0       # m/s, racha pico prevista con la que aún despega (0: sin comprobación; ver gust_peak)
     cells: int = 6              # celdas LiPo en serie (6S por defecto): da la tensión y, con la descarga, su caída
+    v_ref: float = 4.2          # V/celda a la que da el empuje nominal (twr); con más tensión da más (ver dynamics)
+    r_cell: float = 0.012       # Ω por celda, batería y cableado: la caída de tensión al pedir corriente (ESTIMADO)
     tko_speed: float = 1.5      # MPC_TKO_SPEED
     land_speed: float = 0.7     # MPC_LAND_SPEED
     tau_att: float = 0.08       # s, respuesta de actitud (ESTIMADO, bucle interno rápido)
@@ -95,6 +97,23 @@ def gust_peak(wind_speed: float, gusts: int) -> float:
 
 
 TWR_MIN = 1.2   # por debajo, no despega con seguridad (sin margen para frenar ni para las ráfagas)
+# LÍMITE DE VIENTO CON CARGA: el arrastre crece con el cuadrado de la velocidad del aire, así que el viento que aguanta
+# va con la raíz de la aceleración horizontal que le queda guardando un 10 % de empuje vertical para la altura y las
+# frenadas (GUST_RESERVE, como mission.RAM_RESERVE): g·√(TWR² − 1,1²), sin pasar de la inclinación contra el viento
+# (GUST_TILT, la de control.WIND_TILT). El TWR es el que da A TOPE con la batería a media carga (GUST_SOC; la tensión
+# cae con la corriente: dynamics.max_twr): la misión tiene que aguantar también al final, no solo al despegar.
+# Medido (21-12-2026, a media carga, 20 vuelos por casilla; sin reserva, los límites eran 11,4, 9,1 y 7,8 m/s):
+# 1 kg con 12 m/s, 5 choques, con 11, 0; 2 kg con 8,5, 7 choques; 2,5 kg con 7,5, 9 choques.
+# Sin carga, al X650 lo limita la inclinación: se queda en sus 13 m/s. Lo aplica sim.Simulation.
+GUST_TILT = 55.0
+GUST_RESERVE = 1.1
+GUST_SOC = float(__import__("os").environ.get("DRON_GUST_SOC", 0.5))
+
+
+def gust_scale(twr_carga: float, twr_vacio: float) -> float:
+    """Factor sobre gust_max con carga: √ de la aceleración horizontal que le queda frente a la que tiene sin ella."""
+    a = lambda twr: min(math.tan(math.radians(GUST_TILT)), math.sqrt(max(twr * twr - GUST_RESERVE ** 2, 0.0)))
+    return min(1.0, math.sqrt(a(twr_carga) / max(a(twr_vacio), 1e-9)))
 
 
 def with_payload(p: "Profile", kg: float) -> "Profile":
@@ -130,9 +149,12 @@ PROFILES = {
         # MPC_ACC_HOR_MAX 5, MPC_JERK_AUTO 4, MPC_Z_VEL_MAX_UP 3, MPC_Z_VEL_MAX_DN 1,5, MPC_TILT_MAX_AIR 45°)
         v_max=12.0, v_cruise=5.0, acc_hor=3.0, jerk=4.0, v_up=3.0, v_down=1.5, tilt_max_deg=45.0,
         yaw_rate_deg=60.0,
-        # empuje: 2,6 kg por motor con hélice de 17" (T-Motor, MN4014 330KV a 6S); con la de 15", ~2,1 kg (ESTIMADO,
-        # coherente con los 6,3 kg de Holybro al 70 %): 8,4 kg entre los cuatro → TWR 2,3 sin carga
-        twr=8.4 / 3.65,
+        # empuje: banco de T-Motor (MN4014 330KV, hélice 15×5, fuente estable de 22,2 V = 3,7 V/celda): 1,92 kg por
+        # motor al 100 % → 7,7 kg entre los cuatro (TWR 2,1 sin carga) a 3,7 V/celda; con la batería llena da más
+        # (empuje ∝ V²). Resistencia de 4 mΩ por celda (ESTIMADO: LiPo 6S 10000 mAh 25C, ~3 mΩ, más el cableado).
+        # Con esto, 6,3 kg piden el 70 % del empuje con la batería llena: el dato de Holybro (calibrado el 21-12-2026;
+        # antes, 8,4 kg a 4,2 V/celda y 12 mΩ: 6,3 kg no despegaban)
+        twr=7.7 / 3.65, v_ref=3.7, r_cell=0.004,
         battery_wh=222.0,   # 6S 10000 mAh
         # estacionario: 30 min con 222 Wh a 3,2 kg (Holybro) → 444 W; a 3,65 kg, × (3,65/3,2)^1,5 ≈ 540 W (la potencia
         # de estacionario crece con el peso^1,5, teoría del disco actuador): ~25 min

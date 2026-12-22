@@ -66,6 +66,14 @@ _env = __import__("os").environ.get
 WIND_TILT = float(_env("DRON_WIND_TILT", 55.0))
 WIND_TILT_MIN = float(_env("DRON_WIND_TILT_MIN", 1.0))   # m/s² de fuerza medida que no cuentan (ruido, masa, motores)
 WIND_TILT_RESERVE = 1.25    # empuje total / el que hace falta para sostenerse a esa inclinación (ESTIMADO)
+# EMPUJE MÁXIMO CON LA TENSIÓN DE LA BATERÍA (como MC_BAT_SCALE_EN de PX4, que mide la tensión): con 4,2 V por celda y la caída
+# por la corriente el X650 da ~87 % del empuje nominal. Sin esto el control se creía con todo y, cargado (2 kg), gastaba en
+# avanzar el empuje que sostenía el peso: perdía 2 m de altura en 3 s y tocaba el suelo
+THR_VOLT = _env("DRON_THR_VOLT", "1") != "0"
+# POSADO, SIN CONTROL HORIZONTAL (como PX4 con el detector de aterrizaje): con la posición estimada a 1 m de la real, el control
+# inclinaba el empuje para moverse estando aún en el suelo, el mezclador ponía dos motores a tope y dos a cero y, cargado
+# (2,5 kg), no despegaba nunca
+LANDED_LEVEL = _env("DRON_LANDED_LEVEL", "1") != "0"
 
 
 class PositionController:
@@ -87,6 +95,8 @@ class PositionController:
         self.dive = 1.0          # factor sobre la bajada máxima (carrera: picado en diagonal hacia la meta)
         self.ram = None          # embestida (mission.RAM): (inclinación máxima en rad, velocidad máxima) o None
         self.indi_d = None       # INDI en aceleración (dron/indi.py): fuerza externa por kilo MEDIDA, o None
+        self.volt = 1.0          # factor sobre el empuje máximo por la tensión de la batería que se MIDE (ver THR_VOLT)
+        self.landed = False      # el detector de aterrizaje dice que está posado (ver LANDED_LEVEL)
 
     def drag_model(self, v):
         """Arrastre que conoce el modelo a la velocidad v (m/s², lo que prealimenta DRAG_FF)."""
@@ -115,7 +125,9 @@ class PositionController:
         if self.prev_v is not None:
             self.dv += ((v - self.prev_v) / dt - self.dv) * min(1.0, dt / 0.05)
         self.prev_v = v.copy()
-        if not self.saturated:
+        if LANDED_LEVEL and self.landed:
+            self.integ[:2] = 0.0
+        elif not self.saturated:
             self.integ += e * dt
         lim = np.array([G * math.tan(prof.tilt_max)] * 2 + [G * 0.5])
         self.integ = np.clip(self.integ, -lim / np.maximum(self.ki, 1e-6), lim / np.maximum(self.ki, 1e-6))
@@ -129,7 +141,10 @@ class PositionController:
         # aceleración -> vector de empuje, con límite de inclinación y prioridad vertical
         t = a_sp + np.array([0.0, 0.0, G])
         t[2] = max(t[2], 0.1 * G)
-        t_max = prof.twr * G
+        twr = prof.twr * (self.volt if THR_VOLT else 1.0)
+        t_max = twr * G
+        if LANDED_LEVEL and self.landed:
+            t[:2] = 0.0
         t[2] = min(t[2], t_max)
         # (en la embestida, la inclinación que aún sostiene el peso, ~55-60°: casi todo el empuje hacia delante)
         max_h = t[2] * math.tan(tilt_max)
@@ -137,7 +152,7 @@ class PositionController:
             # contra el viento medido, inclinación de más (ver WIND_TILT): los 45° quedan enteros para maniobrar
             w = math.hypot(self.indi_d[0], self.indi_d[1]) - WIND_TILT_MIN
             if w > 0:
-                top = min(math.radians(WIND_TILT), math.acos(min(1.0, WIND_TILT_RESERVE / prof.twr)))
+                top = min(math.radians(WIND_TILT), math.acos(min(1.0, WIND_TILT_RESERVE / twr)))
                 max_h = max(max_h, min(max_h + w, t[2] * math.tan(top)))
         max_h = min(max_h, math.sqrt(max(t_max ** 2 - t[2] ** 2, 0.0)))
         # MPC_THR_XY_MARG (0,3): aunque se priorice la subida, se guarda un 30 % del empuje para el control

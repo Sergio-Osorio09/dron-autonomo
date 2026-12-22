@@ -96,7 +96,7 @@ def test_ram_uses_the_thrust_of_the_four_motors_beyond_factory_limits():
 def test_guided_pilot_drops_a_search_point_inside_a_building():
     """Búsqueda con mapa desconocido: el punto elegido resultó estar dentro de un edificio. Los pilotos guiados no
     replanifican y se quedaban flotando sobre la azotea hasta agotar el tiempo; ahora lo descartan al descubrirlo."""
-    s = Simulation(seed=26001, pilot="navrl_x650", search="bayesiana", map_mode="desconocido")
+    s = Simulation(seed=26013, pilot="navrl_x650", search="bayesiana", map_mode="desconocido")
     while not s.done and s.t < 90.0:
         s.step(0.2)
     assert s.status == "success"

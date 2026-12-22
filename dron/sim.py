@@ -25,11 +25,11 @@ from typing import Dict, Optional
 import numpy as np
 
 from .control import PositionController
-from .dynamics import Multirotor, Multirotor6DOF
+from .dynamics import Multirotor, Multirotor6DOF, max_twr
 from .estimator import Estimator
 from .mapping import OccupancyMap
 from .mission import GATE_RADIUS, PAD_RADIUS, RACE_DIVE, Mission
-from .params import PROFILES, gust_peak, with_payload
+from .params import GUST_SOC, PROFILES, gust_peak, gust_scale, with_payload
 from .planning import ClearanceGrid, astar, MARGIN
 from . import indi, pilots, tuning
 from .search import SEARCH_MODES, Searcher, make_area
@@ -225,10 +225,14 @@ class Simulation:
         self.status = "flying"   # flying | success | missed | crash | timeout | grounded (no despega)
         self.cause = None
         peak = gust_peak(wind_speed, gusts)
-        if WIND_CHECK and self.prof.gust_max > 0 and peak > self.prof.gust_max:
+        self.gust_limit = self.prof.gust_max        # racha pico con la que aún despega: baja con la carga (params)
+        if payload > 0:
+            self.gust_limit *= gust_scale(max_twr(self.prof, GUST_SOC), max_twr(PROFILES[profile], GUST_SOC))
+        if WIND_CHECK and self.gust_limit > 0 and peak > self.gust_limit:
             self.status = "grounded"
+            carga = " con %.1f kg de carga" % payload if payload > 0 else ""
             self.cause = ("no despega: racha prevista %.1f m/s (viento %.0f m/s con ráfagas de nivel %d) > %.1f m/s, el "
-                          "límite del dron" % (peak, wind_speed, gusts, self.prof.gust_max)).replace(".", ",")
+                          "límite del dron%s" % (peak, wind_speed, gusts, self.gust_limit, carga)).replace(".", ",")
         self.wind_now = np.zeros(3)
         self.ref = (self.drone.p.copy(), np.zeros(3), np.zeros(3))
         self.max_speed = 0.0
@@ -489,6 +493,7 @@ class Simulation:
             else:
                 self.ctrl.indi_d = self.indi_acc.update(self._acc_meas - est.x[6:9], self._thrust_acc(),
                                                         self.ctrl.drag_model(est.v))
+        self.ctrl.volt, self.ctrl.landed = d.volt_factor, d.on_ground
         t_vec = self.ctrl.update(est.p.copy(), est.v.copy(), p_ref, v_ref, a_ref, DT, rays)
         d.cmd_z = t_vec / np.linalg.norm(t_vec)
         d.cmd_thrust = float(t_vec @ d.z_body)

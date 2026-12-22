@@ -30,10 +30,25 @@ MAX_TILT_RATE = math.radians(300)  # rad/s (Matrice 350 RTK: 300°/s en cabeceo)
 # BATERÍA LiPo: la tensión por celda baja de 4,2 V (llena) a ~3,3 V (vacía) según la carga que queda, y cae un poco
 # más cuanto más se le pide (resistencia interna). El empuje máximo de los motores va con la tensión (RPM ∝ V, empuje
 # ∝ RPM²): al final del vuelo o en maniobras bruscas el dron tiene menos margen. Para un rescate importa saber cuánto
-# vuela de verdad y que no se "quede sin fuerza" lejos de casa. DRON_BATTERY=0 lo desactiva (empuje siempre al máximo).
+# vuela de verdad y que no se "quede sin fuerza" lejos de casa. DRON_BATTERY=0 lo desactiva (empuje siempre el nominal).
 BATTERY = __import__("os").environ.get("DRON_BATTERY", "1") != "0"
+# El empuje nominal (twr) es el que da a prof.v_ref V/celda bajo carga, y la caída es I·prof.r_cell (params.py).
 V_FULL, V_NOM, V_EMPTY = 4.2, 3.7, 3.3   # V por celda: llena, nominal, "vacía" en reposo
-R_CELL = 0.012                            # ohmios por celda (ESTIMADO: pack LiPo de alta descarga con su cableado)
+
+
+def max_twr(prof: Profile, soc: float) -> float:
+    """Empuje/peso A TOPE con la batería a `soc` (0-1): la corriente de ir a tope baja la tensión, y la tensión el
+    empuje (el mismo modelo que Multirotor._battery_factor, en régimen). Sin batería (DRON_BATTERY=0), el nominal."""
+    if not BATTERY:
+        return prof.twr
+    v_rest = V_EMPTY + (V_FULL - V_EMPTY) * max(0.0, min(1.0, soc))
+    t = prof.twr
+    for _ in range(40):
+        current = prof.hover_power_w * (0.1 + 0.9 * t ** 1.5) / (v_rest * prof.cells)
+        t = prof.twr * (min(V_FULL, max(v_rest - current * prof.r_cell, 2.8)) / prof.v_ref) ** 2
+    return t
+
+
 # EFECTO SUELO: cerca del suelo las hélices empujan más (el aire rebota). Modelo de Cheeseman y Bennett (1955):
 # T_cerca / T_lejos = 1 / (1 − (R / 4h)²), con R el radio de la hélice y h la altura sobre el suelo. Solo se nota
 # por debajo de ~1 radio (en el X650, ~0,4 m): ayuda a despegar y suaviza el aterrizaje. Acotado al +15 %.
@@ -103,9 +118,10 @@ class Multirotor:
         return self.prof.hover_power_w * (0.1 + 0.9 * (max(self.thrust, 0.0) / G) ** 1.5)
 
     def _battery_factor(self) -> float:
-        """Factor (≤1) sobre el empuje máximo por la tensión de la batería. Tensión en reposo según la carga que queda
-        (de V_FULL a V_EMPTY), menos la caída por la corriente que se pide (I·R). El empuje máximo va con (V/V_full)²
-        (empuje ∝ RPM² ∝ V²). Devuelve 1 con la batería desactivada."""
+        """Factor sobre el empuje máximo por la tensión de la batería. Tensión en reposo según la carga que queda
+        (de V_FULL a V_EMPTY), menos la caída por la corriente que se pide (I·R). El empuje máximo va con (V/v_ref)²
+        (empuje ∝ RPM² ∝ V²), con v_ref la tensión a la que se midió el nominal: con v_ref = V_FULL nunca pasa de 1.
+        Devuelve 1 con la batería desactivada."""
         if not BATTERY:
             return 1.0
         c = self.prof.cells
@@ -113,8 +129,8 @@ class Multirotor:
         v_rest = V_EMPTY + (V_FULL - V_EMPTY) * soc                              # V/celda en reposo
         v_pack = v_rest * c
         current = self.power() / max(v_pack, 1e-6)                               # A que pide ahora mismo
-        v_cell = max(v_rest - current * R_CELL, 2.8)                            # V/celda bajo carga
-        return float(min(1.0, (v_cell / V_FULL) ** 2))
+        v_cell = max(v_rest - current * self.prof.r_cell, 2.8)                  # V/celda bajo carga
+        return float(min(V_FULL, v_cell) / self.prof.v_ref) ** 2
 
     def step(self, dt: float, wind: np.ndarray, world: World):
         if self.crashed:

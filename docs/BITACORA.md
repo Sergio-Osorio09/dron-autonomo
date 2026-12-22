@@ -18,6 +18,52 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (8) · Empuje y batería del X650 calibrados; límite de viento según la carga
+
+**Causa:** con carga, el X650 fallaba incluso con viento flojo (2 kg: 7 de 20 con 4 m/s; 2,5 kg no despegaba). El modelo
+daba el empuje nominal (8,4 kg, ESTIMADO) a 4,2 V/celda y le restaba una caída de 12 mΩ por celda: a tope solo daba el 75 %,
+y 6,15 kg pedían el 98 % del empuje. Holybro: despega con 6,3 kg al 70 %.
+
+**Hecho:**
+- Empuje del banco de T-Motor (MN4014 330KV, hélice 15×5, 22,2 V: 1,92 kg por motor) → 7,7 kg a 3,7 V/celda
+  (`Profile.v_ref`); con la batería llena da más (empuje ∝ V²); 4 mΩ por celda (`Profile.r_cell`, ESTIMADO: LiPo 6S
+  10000 mAh 25C y cableado). Ahora 6,3 kg piden el 70 % con la batería llena (prueba nueva). Solo cambia el X650: mini, px4
+  y Matrice dan las mismas maniobras que antes.
+- El control conoce el empuje que le deja la batería (`DRON_THR_VOLT`, como el estimador de empuje de PX4) y posado no
+  se mueve en horizontal (`DRON_LANDED_LEVEL`, como el detector de aterrizaje de PX4).
+- Límite de racha al despegar según la carga (`Simulation.gust_limit`, `params.gust_scale`): el viento que aguanta va con
+  √ de la aceleración horizontal que le queda, guardando un 10 % de empuje vertical, con el empuje A TOPE y la batería a
+  media carga (`dynamics.max_twr`, `DRON_GUST_SOC`). 13 m/s sin carga; 0,5 kg 12,2; 1 kg 10,9; 1,5 kg 9,6; 2 kg 8,0;
+  2,5 kg 5,2; 2,65 kg solo en calma. Si no despega, lo dice con la carga. 2 pruebas nuevas (82 en total, pasan).
+
+**Decidido:** el límite con la batería a media carga, no llena: los vuelos del simulador duran ~20 s con la batería llena,
+pero una misión real tiene que aguantar también al final. Los dos arreglos del control se quedan (imitan a PX4); con
+20 vuelos su efecto no es concluyente (2,5 kg y 12 m/s: 12 llegan con ellos, 8 sin el de la batería, 13 sin el de posado).
+
+**Medido** (clásico; colinas y mapa desconocido, 20 semillas por casilla, sin comprobación de viento):
+
+| carga, batería llena | 4 m/s | 8 m/s | 12 m/s | rachas 12,8 m/s |
+|---|---|---|---|---|
+| 2 kg, antes → ahora | 7 → 20 llegan | 6 → 20 | 1 (11 choques) → 16-20 | 2 (5 choques) → 20 |
+| 2,5 kg, antes → ahora | 0 → 19 | 0 → 17-20 | 0 → 12-15 (4-6 choques) | — → 19 (1 choque) |
+
+- Bancos de siempre (40 semillas, mismas que con el código anterior): base, red, carrera, viento 12, defectos, 1 kg,
+  almacén, búsqueda y `DRON_TUNED=0`, iguales (40 de 40, 39 de 40 la carrera); 2 kg con 6 m/s, 20 → 40 de 40.
+- A media carga choca más: 2 kg con 10 m/s, 11 de 20; 2,5 kg con 9, 11 de 20; justo bajo el límite nuevo, 2-5 choques de
+  20 con cada carga, como sin carga con 12 m/s en este escenario (3 de 20; con el código anterior y la batería llena, 2).
+- INDI frente a PX4 (`eval/indi.py`): las mismas conclusiones. Maniobras del X650 sin carga: iguales (lo limita la
+  inclinación, no el empuje), así que la réplica de entrenamiento de la red sigue valiendo.
+
+**Pendiente:**
+- Con 2,5 kg y la batería a media carga no termina la misión ni sin viento (3 de 20; le queda 1,12 veces su peso a
+  tope): falta una comprobación de autonomía con carga (volver antes, o no despegar con esa carga y esa batería).
+- La tensión en reposo baja en línea recta con la carga (4,2 → 3,3 V); una LiPo real es más plana a media carga.
+- En colinas con mapa desconocido y 12 m/s, ~10 % de choques contra obstáculos nada más despegar (semillas 33000, 33009),
+  ya con el código anterior.
+
+**Dónde:** `dron/params.py` (X650, `v_ref`, `r_cell`, `gust_scale`), `dron/dynamics.py` (`_battery_factor`, `max_twr`),
+`dron/control.py`, `dron/sim.py`, `tests/test_dynamics6.py`.
+
 ## 2026-12-21 (7) · Viento de cara de 12 m/s: inclinación contra el viento
 
 **Causa:** no era del piloto. El límite de 45° (`MPC_TILTMAX_AIR`, un parámetro de PX4) da en el modelo 12 m/s respecto al AIRE:

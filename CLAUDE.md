@@ -24,6 +24,11 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
   que el modelo no explica, como viento o carga; `DRON_INDI=no` lo quita, `rate`/`ambos` prueban el de velocidad
   angular, no adoptado). Para compararlo de forma justa, `defects=True` (DRON_DEFECTS=1) da los defectos del dron real
   (motores, centro de gravedad, ruido de giróscopo y acelerómetro); `drop_at=t` suelta la carga útil en vuelo.
+- Empuje y batería del X650 calibrados con el banco de T-Motor y Holybro (6,3 kg al 70 %): el empuje nominal es el de
+  3,7 V/celda (`Profile.v_ref`) y con la batería llena da más; caída por `Profile.r_cell`. El control conoce el empuje
+  que le deja la batería (`DRON_THR_VOLT`) y posado no se mueve en horizontal (`DRON_LANDED_LEVEL`). El límite de racha
+  al despegar baja con la carga, con el empuje a tope y la batería a media carga (`params.gust_scale`,
+  `DRON_GUST_SOC`; bitácora del 21-12-2026).
 - Con viento, el dron se inclina más de los 45° de PX4 (hasta 55°, `DRON_WIND_TILT`; 0 lo quita) según la fuerza que mide el INDI y
   si le sobra empuje (`dron/control.py`; bitácora del 21-12-2026).
 - En el almacén (sin GPS) la deriva del VIO se corrige encajando los ecos con el mapa conocido (`dron/localization.py`;
@@ -56,7 +61,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 80 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 82 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min

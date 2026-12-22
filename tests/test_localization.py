@@ -78,7 +78,7 @@ def test_warehouse_flight_knows_where_it_is():
 def test_blocked_drone_tries_a_smaller_margin():
     """Mapa desconocido, pasillo de 2,4 m: con celdas de 1 m no hay camino con el margen de siempre. Ya no se queda
     flotando sobre la plataforma hasta agotar el tiempo."""
-    s = Simulation(seed=9007, level="almacen", density="máxima", map_mode="desconocido")
+    s = Simulation(seed=9001, level="almacen", density="máxima", map_mode="desconocido")
     while not s.done:
         s.step(0.2)
     assert s.status == "success" and s.mission.tight in mission.TIGHT_M

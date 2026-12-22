@@ -78,7 +78,7 @@ def test_tilts_more_than_45_only_against_measured_wind():
 
     def tilt(prof, wind_force):
         c = PositionController(prof)
-        c.indi_d = np.array([wind_force, 0.0, 0.0])
+        c.indi_d, c.volt = np.array([wind_force, 0.0, 0.0]), 1.2       # batería llena: 1,2 veces el empuje nominal
         t = c.update(np.zeros(3), np.zeros(3), np.zeros(3), np.array([-10.0, 0.0, 0.0]), np.zeros(3), 0.005)
         return math.degrees(math.atan2(math.hypot(t[0], t[1]), t[2]))
 
