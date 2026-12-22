@@ -66,6 +66,42 @@ def test_rejected_goals_are_not_proposed_again():
         assert np.linalg.norm(s.next_goal(np.array([20.0, 10.0, 8.0]))[:2] - g[:2]) > 4.0
 
 
+def test_unseen_roof_is_looked_at_again_from_above():
+    """Pasar por la calle no descarta el tejado: al descubrir que la columna es alta, vuelve a estar sin mirar."""
+    from dron.search import HIDDEN, ROOF_AGL_MIN
+    h, seen = [0.0], [False]
+    s = Searcher(AREA, "bayesiana", lambda x, y: h[0] if x > 40 else 0.0, lambda o, p: np.ones(len(p), bool),
+                 known=lambda x, y: x <= 40 or seen[0])
+    i, j = int(np.argmin(abs(s.cx - 45.0))), int(np.argmin(abs(s.cy - 25.0)))
+    street = np.array([40.5, 25.0, 4.0])                   # por debajo del tejado posible (5 m)
+    for _ in range(8):
+        s.glimpse(street, 0.0, None)
+    assert s.Q[i, j] < 0.05 and s.Q2[i, j] > 0.9            # suelo visto; el tejado, no
+    assert abs(s.P[i, j] / s.P.max() - HIDDEN) < 0.05       # y sigue pendiente, con el peso de un tejado posible
+    h[0], seen[0] = 16.0, True                              # lo descubre
+    for _ in range(4):
+        s.glimpse(np.array([20.0, 10.0, 8.0]), math.pi, None)
+    assert s.Q[i, j] > 0.9
+    s._center = np.array([45.0, 25.0])
+    s._bayes = lambda p: (39.0, 25.0)                       # se para en la calle, pero quiere ver el tejado
+    assert s.next_goal(street)[2] > 16.0 + ROOF_AGL_MIN
+
+
+def test_search_goal_stays_below_the_ceiling():
+    s = Searcher(AREA, "bayesiana", lambda x, y: 6.0, lambda o, p: np.ones(len(p), bool), ceiling=lambda p: 10.0)
+    assert s.next_goal(np.array([20.0, 10.0, 3.0]))[2] < 9.0
+
+
+def test_search_finds_pads_on_roofs_and_shelves():
+    """Casos que agotaban los 300 s buscando por la calle o por los pasillos."""
+    for seed, level in ((41063, "ciudad"), (41078, "almacen")):
+        s = Simulation(profile="x650", level=level, seed=seed, search="bayesiana", goal_kind="azotea",
+                       map_mode="desconocido")
+        while not s.done:
+            s.step(1.0)
+        assert s.status == "success", (seed, s.status, s.cause, s.t)
+
+
 def test_search_missions_find_and_land():
     for strategy, mm in (("barrido", "conocido"), ("fronteras", "desconocido"), ("bayesiana", "desconocido")):
         s = Simulation(profile="px4", level="mixto", seed=11, search=strategy, map_mode=mm)
@@ -92,3 +128,18 @@ def test_moving_target_with_search_is_only_known_once_seen():
     while not s.done:
         s.step(0.5)
     assert s.status == "success"
+
+
+def test_strong_wind_aloft_makes_the_drone_search_lower():
+    """A 23 m el viento lo arrastraba hasta salirse de la zona mientras insistía en subir a ese punto."""
+    s = Simulation(profile="x650", level="ciudad", seed=3, search="bayesiana", map_mode="desconocido")
+    m = s.mission
+    m.phase = "búsqueda"
+    p = np.array([45.0, 30.0, 23.0])
+    m.search_goal = high = np.array([55.0, 30.0, 23.0])
+    m.ext_acc = 1.0                                         # sin viento fuerte, no baja por no avanzar
+    assert not any(m._wind_drop(t, p) for t in np.arange(0.0, 8.0, 0.5))
+    m.ext_acc = 12.0
+    assert any(m._wind_drop(t, p) for t in np.arange(8.0, 14.0, 0.5))
+    assert m.search_goal is not high and m.search_goal[2] <= p[2] - 4.0
+    assert m.search.next_goal(p)[2] <= p[2] - 4.0           # y no vuelve a subir durante un rato

@@ -18,6 +18,67 @@ entrenamiento) · `ENTRENAMIENTO.md` · `HARDWARE.md` (piezas) · `INVESTIGACION
 
 ---
 
+## 2026-12-21 (10) · Búsqueda en azoteas y estanterías; tramos cortos y viento en altura
+
+**Hecho:**
+- **Tejados** (`dron/search.py`, `DRON_SEARCH_ROOF`): el dron daba por mirada una columna de altura desconocida (la suponía suelo) y no volvía.
+  Ahora puede ser un tejado (probabilidad `HIDDEN` 0,3, ESTIMADO) y solo se descarta mirándola desde arriba. El punto de paso queda
+  sobre lo más alto de alrededor de la zona que quiere ver. Las detecciones a más de 5 m de la zona de búsqueda no se persiguen.
+- **Bajo techo** (`mapping.ceiling`, sacado del mapa del dron): el punto queda 1,6 m por debajo del techo y justo encima de lo que quiere ver.
+- **Tramos cortos** (`planning.jerk_floor`, `DRON_SHORT_LEGS`): fallo de fondo. El suavizado del perfil aplastaba los tramos de menos de ~4 m:
+  desde parado, 1 m tardaba 20 s y 1,6 m, 29 s; ahora 1,5 y 1,9 s. Afectaba a todas las misiones; en la búsqueda, a cada paso.
+- **Viento en altura** (`Mission._wind_drop`, `DRON_WIND_DROP`): con 10 m/s abajo hay 14 a 23 m, y el dron no avanza ni inclinado a 55°. Lo
+  arrastraba a 0,4 m/s hasta el borde (ya pasaba; buscando más alto, más). Si en 4 s no se acerca 1 m, baja 6 m y sigue desde ahí.
+
+**Medido** (emparejado, código de antes → de ahora, X650, 836 vuelos por versión; llegan 780 → 814, choques 4 → 5):
+
+| Caso | Llegan | Choques | Tiempo (los que llegan en ambos) |
+|---|---|---|---|
+| Azotea o estantería, semillas 42000 (96) | 79 → 93 | 0 → 1 | 88,4 → 46,0 s |
+| Ídem, 46000 (60) | 55 → 58 | 0 → 0 | 86,6 → 46,1 s |
+| Búsqueda en suelo / cima (60 + 60) | 59 → 60 / 58 → 59 | 0 → 0 / 1 → 0 | 46,4 → 43,1 / 53,2 → 40,3 s |
+| Azotea con barrido / fronteras (40 + 40) | 31 → 32 / 33 → 38 | 0 → 1 / 0 → 0 | 75,9 → 66,1 / 86,4 → 42,3 s |
+| Azotea, mapa conocido / navrl_x650 / DRON_TUNED=0 (40 c.u.) | 37 → 39 / 34 → 39 / 36 → 39 | 1 → 0 / 1 → 0 / 1 → 1 | 87 → 40 / 54 → 36 / 102 → 54 s |
+| Sin búsqueda: ciudad, bosque, almacén, carrera, mapa conocido (60 c.u.) | 300 → 299 | 0 → 1 | 1-5 % más rápido |
+| Objetivo que huye (60) | 58 → 58 | 0 → 1 | 70,1 → 53,4 s |
+
+Las semillas 42000, 43000, 44000 y 47000 sirvieron también para encontrar y arreglar los arrastres por viento; las 46000 solo se miraron
+antes de ampliar la bajada al tramo hacia la plataforma. El choque del bosque (48014, rama a 3,9 s de salir): por si era el arranque más
+vivo, 400 vuelos más por versión (bosque extremo y mixto denso, 50000-50199): 0 choques con y sin el cambio.
+
+**Pendiente:**
+- El **barrido** apenas mejora (32 de 40): recorre franjas fijas y no usa la creencia sobre tejados.
+- En el **almacén con mapa desconocido** la posición deriva 5-6 m en 4 min (el encaje con el mapa solo funciona con mapa conocido): causa del choque
+  42009 y de los atascos más largos que quedan.
+- **Viento de 12-14 m/s arriba:** si la azotea está a esa altura, puede que no llegue (46048, 44028): es el límite del dron.
+- `eval/entorno_navrl.py` no cambia: no se han tocado telémetros, Collision Prevention ni física.
+- Sigue el orden de la entrada 9 desde el punto (2): batería real y vuelta a casa.
+
+**Dónde:** `dron/search.py`, `mapping.py`, `mission.py`, `planning.py`, `sim.py`; 5 pruebas nuevas (87).
+
+## 2026-12-21 (9) · Análisis general: 420 vuelos con todo mezclado al azar
+
+**Hecho:** sin cambios en el código. 420 vuelos del clásico (semillas 40000-40419, mapa desconocido) con nivel, terreno,
+densidad, lluvia, búsqueda, ruido, carga (0, 1, 2 kg), viento dentro del límite de despegue, defectos y, en la mitad, un dron
+distinto del modelo (empuje ±15 %, arrastre 0,7-1,5, retardos hasta 1,5). Y los 210 primeros otra vez, saliendo con media batería.
+
+**Medido:**
+- Batería llena: llegan 407 de 420 (97 %), 3 choques, 10 sin acabar. Por vuelo (medianas): 30 s, 76 m y 6 Wh de 222.
+- Sin búsqueda 212 de 214. Con búsqueda: suelo 72 de 73, cima 64 de 65, **azotea 59 de 68**.
+- **Causa de los 4 atascos en ciudad:** `search._z` pone el punto a 8 m sobre la superficie de ese punto. El dron baja a la calle y
+  busca a ~8 m con la azotea a 15-21 m: pasa 90-200 s a menos de 8 m en horizontal, pero por debajo del tejado. En el almacén
+  (3 más) la meta está sobre una estantería de 6 m y él vuela 2 m por encima: ve una franja muy estrecha (sin confirmar).
+- **Media batería** (llegan, llena → media, mismos vuelos): sin carga 93 → 92 de 101; 1 kg 52 → 49 de 52; **2 kg 53 → 33 de 57**, casi
+  todos con poco viento. El límite de viento de la entrada 8 no protege de esto: es falta de empuje, no viento.
+
+**Dudas sobre la entrada 8** (a revisar antes de fiarse de la carga a media batería): «70 % de acelerador» se leyó como 70 % del EMPUJE, y
+Holybro no lo aclara; el dato de T-Motor salió del resumen de una búsqueda web, sin abrir la tabla; y la tensión en línea recta
+es algo pesimista a media carga.
+
+**Pendiente, por orden propuesto:** (1) buscar por encima de las azoteas; (2) curva real de la LiPo, vuelta a casa por batería y no
+despegar si no puede acabar; (3) misión de rescate del X650 (`PLAN_DESARROLLO.md`, fases 5-6): zona grande, varias personas, volver;
+(4) PX4 SITL antes de comprar el dron. Pasar este banco al azar a `eval/`: los de siempre ya no distinguen (40 de 40).
+
 ## 2026-12-21 (8) · Empuje y batería del X650 calibrados; límite de viento según la carga
 
 **Causa:** con carga, el X650 fallaba incluso con viento flojo (2 kg: 7 de 20 con 4 m/s; 2,5 kg no despegaba). El modelo

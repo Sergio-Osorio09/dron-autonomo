@@ -37,7 +37,7 @@ from .target import EvaderMotion
 from .localization import MAX_DEPTH, KnownMap, MapLocalizer
 from .sensors import NOISE_LEVELS, RAIN, VIO_SIGMA, Sensors, clearance_below, depth_sectors
 from .wind import Wind
-from .world import CEILING, LENGTH, WIDTH, make_world
+from .world import CEILING, LENGTH, WAREHOUSE_CEILING, WIDTH, make_world
 
 MAP_MODES = ("conocido", "desconocido")
 # fases de vuelo en las que protegen la altura mínima y la visión (frontal en sectores e inferior)
@@ -183,7 +183,9 @@ class Simulation:
                 self.area = make_area(self.world, seed)
             self.searcher = shared.get("searcher") or Searcher(self.area, search, self._surface_belief,
                                                                self._visible_belief, RAIN[rain]["range"],
-                                                               target_speed=speed)
+                                                               target_speed=speed,
+                                                               known=None if self.map is None else self._known_belief,
+                                                               ceiling=self._ceiling_belief)
             self.sensors.detect_on = True
             self.max_time = 300.0
         self.mission = Mission(self.world, self.grid, self.prof, precision_landing, mode, self.sensors.range,
@@ -221,6 +223,7 @@ class Simulation:
         self.neighbors = []                                  # [(posición estimada, radio)] de los demás drones
         self.mission.yaw = yaw
         self.mission.est = self.est
+        self.mission.surface = self._surface_belief          # altura del suelo que cree el dron
         self.t = 0.0
         self.status = "flying"   # flying | success | missed | crash | timeout | grounded (no despega)
         self.cause = None
@@ -418,6 +421,7 @@ class Simulation:
             self.status = "success"
             return
         r["sectores"] = self._sectors               # la cámara de profundidad, en sectores (piloto neuronal)
+        m.ext_acc = 0.0 if self.ctrl.indi_d is None else math.hypot(self.ctrl.indi_d[0], self.ctrl.indi_d[1])
         p_ref, v_ref, a_ref, yaw_ref = m.reference(self.t, est.p.copy(), est.v.copy(), r)
         if m.plan_error:
             self.status, self.cause = "crash", m.plan_error
@@ -562,6 +566,17 @@ class Simulation:
             return self.world.surface(x, y)
         s = self.map.surface(x, y, CEILING)
         return s if math.isfinite(s) else getattr(self.mission, "hold_ground", self.world.start[2])
+
+    def _known_belief(self, x, y) -> bool:
+        """¿Conoce el dron la altura de esa columna? Ha visto su superficie y que encima no hay nada (viendo solo el
+        lateral de una estantería o una fachada, puede seguir hacia arriba)."""
+        return self.map.top_seen(x, y)
+
+    def _ceiling_belief(self, p) -> float:
+        """Altura del techo sobre el dron: el del mundo si lo conoce; si no, el que ha visto en su mapa."""
+        if self.map is None:
+            return WAREHOUSE_CEILING if self.world.level == "almacen" else math.inf
+        return self.map.ceiling(p)
 
     def _visible_belief(self, origin, pts):
         """¿Ve la cámara cada punto? Oclusión según el mapa del dron (el real o el aprendido; lo desconocido no

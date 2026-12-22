@@ -110,6 +110,12 @@ TIGHT_M, TIGHT_N, TIGHT_V = (0.3, 0.1, -0.1), 4, 1.5   # márgenes que prueba, t
 TIGHT_GUIDE = __import__("os").environ.get("DRON_TIGHT_GUIDE", "1") != "0"    # lo mismo en el camino de los pilotos guiados
 LOOK_STEEP = float(__import__("os").environ.get("DRON_LOOK_STEEP", 4.0))      # m: punto de mira máximo en tramos empinados
 SEARCH_GOAL = __import__("os").environ.get("DRON_SEARCH_GOAL", "1") != "0"    # guiados: descartar puntos de búsqueda tapados
+# VIENTO EN ALTURA: a 23 m sopla un 40 % más que a 6 m. Si a esa altura el dron no avanza hacia el punto de
+# búsqueda, el viento se lo va llevando (0,4 m/s, hasta salirse de la zona): como haría un piloto, baja WIND_DROP m y
+# durante WIND_HOLD s no vuelve a subir. Yendo ya hacia la plataforma, baja y vuelve a planificar desde ahí: el camino
+# sube poco a poco y pasa casi todo el tramo más abajo. DRON_WIND_DROP=0: sin esto
+WIND_DROP = float(__import__("os").environ.get("DRON_WIND_DROP", 6.0))
+WIND_HOLD, WIND_STUCK, WIND_MIN = 40.0, 4.0, 4.0   # s; s sin acercarse 1 m al punto; m/s² de fuerza medida (INDI)
 PAD_GOAL = __import__("os").environ.get("DRON_PAD_GOAL", "1") != "0"          # pilotos sin replanificar: ir a donde ve la meta
 NAVRL_BLIND = 2.0                                                            # m/s hacia donde la cámara no mira
 REACT_RAMP = float(__import__("os").environ.get("DRON_REACT_RAMP", 0.0))   # rampa del reactivo (× aceleración)
@@ -185,6 +191,12 @@ class Mission:
         self.refine = False                  # sigue afinando la puerta con lo que ve hasta cruzarla
         self.refine_t = -1.0
         self.dash_agl = 0.0                  # altura sobre la detección al salir hacia ella
+        self.ext_acc = 0.0                   # fuerza horizontal por kilo que mide el INDI (la pone el simulador)
+        self.wind_best, self.wind_t = math.inf, 0.0   # lo más cerca que ha estado del punto de búsqueda, y cuándo
+        self.wind_goal = None                # el punto al que se refiere
+        self.wind_drop_to = None             # yendo a la plataforma: el punto al que está bajando, y desde cuándo
+        self.wind_drop_t = 0.0
+        self.wind_until = -1.0               # hasta cuándo busca bajo por el viento
         self.same_goal = 0                   # veces seguidas que la búsqueda propone el sitio donde ya está
         self.retry_t = -1.0                  # carrera: última vez que replanificó tras pasar la meta de largo
         self.pursuit_t, self.pursuit_v = -1.0, None   # persecución: última velocidad pedida (para suavizarla)
@@ -677,9 +689,64 @@ class Mission:
                 continue
             if self._plan(t, est_p):
                 return True
+            if self.search.goal_low is not None:   # sobre un tejado, más bajo (en un almacén, arriba está el techo)
+                high, self.search_goal = self.search_goal, self.search.goal_low
+                if self._plan(t, est_p):
+                    return True
+                self.search_goal = high
             self.search.reject(self.search_goal)   # inalcanzable: la estrategia elegirá otro punto
         self.blocked, self.blocked_t = est_p.copy(), t
         return False
+
+    def _wind_stuck(self, t, est_p, goal, key) -> bool:
+        """¿Lleva WIND_STUCK s sin acercarse a `goal` con viento fuerte?"""
+        if self.wind_goal is not key:
+            self.wind_goal, self.wind_best, self.wind_t = key, math.inf, t
+        d = float(np.linalg.norm(goal - est_p))
+        if d < self.wind_best - 1.0 or d < 2.0 or self.ext_acc < WIND_MIN:
+            self.wind_best, self.wind_t = min(d, self.wind_best), t
+        return t - self.wind_t >= WIND_STUCK
+
+    def _wind_drop_cruise(self, t, est_p):
+        """Yendo a la plataforma: referencia para bajar aquí mismo si el viento no le deja acercarse, o None."""
+        if self.wind_drop_to is None:
+            goal = np.array([self.pad_est[0], self.pad_est[1], self.pad_z_est + CRUISE_AGL])
+            if not self._wind_stuck(t, est_p, goal, "plataforma"):
+                return None
+            self.wind_best, self.wind_t = math.inf, t
+            z = max(est_p[2] - WIND_DROP, self.surface(est_p[0], est_p[1]) + CRUISE_AGL)
+            if z > est_p[2] - 1.0:
+                return None
+            self.wind_drop_to, self.wind_drop_t = np.array([est_p[0], est_p[1], z]), t
+            self.wind_drop_z = est_p[2]
+        p = self.wind_drop_to.copy()
+        if est_p[2] < p[2] + 0.7 or t - self.wind_drop_t > WIND_DROP:      # abajo (o algo no le deja bajar más)
+            self.wind_drop_to = None
+            self.wind_best, self.wind_t = math.inf, t
+            if not self._plan(t, est_p):
+                self.blocked, self.blocked_t = est_p.copy(), t
+            return None
+        p[2] = max(p[2], self.wind_drop_z - 2.0 * (t - self.wind_drop_t))
+        return p, np.array([0.0, 0.0, -2.0]), np.zeros(3), self.yaw
+
+    def _wind_drop(self, t, est_p) -> bool:
+        """El viento no deja acercarse al punto de búsqueda: bajar aquí mismo y seguir buscando más abajo."""
+        if self.wind_until > 0 and t > self.wind_until:
+            self.search.z_wind, self.wind_until = math.inf, -1.0
+        if not self._wind_stuck(t, est_p, self.search_goal, self.search_goal):
+            return False
+        ground = self.search.surface(est_p[0], est_p[1])
+        z = max(est_p[2] - WIND_DROP, ground + CRUISE_AGL)
+        if z > est_p[2] - 1.0:               # ya no puede bajar más: otro punto
+            self.search.reject(self.search_goal)
+            self._next_search(t, est_p)
+            return True
+        self.search.reject(self.search_goal)
+        self.search.z_wind, self.wind_until = z, t + WIND_HOLD
+        self.search_goal = np.array([est_p[0], est_p[1], z])
+        if not self._plan(t, est_p):
+            self._next_search(t, est_p)
+        return True
 
     def gimbal_aim(self):
         """(fase 4) Adónde apunta el gimbal de la cámara: al vehículo predicho mientras lo sigue; None si lo busca."""
@@ -1062,6 +1129,13 @@ class Mission:
             self._next_search(t, est_p)
         if self.search is not None and (self.phase in ("búsqueda", "confirmación") or self.dash or self.refine):
             out = self._search_step(t, est_p, readings)
+            if out is not None:
+                return out
+        if WIND_DROP > 0 and self.phase == "búsqueda" and self.search_goal is not None and self.blocked is None \
+                and not self.camera_only:
+            self._wind_drop(t, est_p)
+        elif WIND_DROP > 0 and self.phase == "crucero" and self.pad_est is not None and self.blocked is None:
+            out = self._wind_drop_cruise(t, est_p)
             if out is not None:
                 return out
         # sin camino: esperar y reintentar

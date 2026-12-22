@@ -143,6 +143,29 @@ class OccupancyMap:
             return -math.inf
         return float(min(self.hit_z[i, j, ks[-1]], below))
 
+    def top_seen(self, x: float, y: float) -> bool:
+        """¿Ha visto lo más alto de la columna? Hay superficie y la celda de encima está observada (y libre)."""
+        z = self.surface(x, y, CEILING)
+        if not math.isfinite(z):
+            return False
+        i, j = int(x / CELL), int(y / CELL)
+        ks = np.nonzero(self.occ[i, j] & self.from_side[i, j])[0]
+        ks = ks[ks <= int(z / CELL) + 1]
+        k = int(ks[-1]) + 1 if len(ks) else int(z / CELL) + 1
+        return k >= self.shape[2] or bool(self.seen[i, j, k])
+
+    def ceiling(self, p, r: float = 6.0) -> float:
+        """Altura del techo sobre el dron si está bajo techo (en la mayoría de las columnas vistas a menos de `r` m hay
+        algo encima visto solo desde abajo); si no (al aire libre, o bajo una copa suelta), +inf."""
+        i, j, k = (int(v / CELL) for v in p)
+        n = int(r / CELL)
+        sl = (slice(max(i - n, 0), i + n + 1), slice(max(j - n, 0), j + n + 1), slice(max(k + 1, 0), None))
+        seen, top = self.seen[sl].any(axis=2), self.occ[sl] & ~self.from_side[sl]
+        hit = top.any(axis=2)
+        if hit.sum() < 5 or hit.sum() < 0.5 * seen.sum():
+            return math.inf
+        return (max(k + 1, 0) + float(np.median(np.argmax(top, axis=2)[hit]))) * CELL
+
     def explored_fraction(self) -> float:
         return float(self.seen.any(axis=2).mean())
 

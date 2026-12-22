@@ -347,6 +347,23 @@ class Trajectory:
 DRAG_PROFILE = float(os.environ.get("DRON_DRAG_PROFILE", 0.0))
 
 
+# TRAMOS CORTOS: el suavizado de abajo (media de los vecinos, dos veces) aplasta el perfil cuando el tramo es más corto
+# que su ventana (~2 m): desde parado, avanzar 1 m tardaba 20 s y 1,6 m, 29 s. El suelo es lo que da el tirón máximo
+# desde parado, v = (4,5·j·s²)^(1/3), con el pico de un tramo de parado a parado, j·(T/4)², T = (32·L/j)^(1/3).
+# DRON_SHORT_LEGS=0: sin él
+SHORT_LEGS = os.environ.get("DRON_SHORT_LEGS", "1") != "0"
+
+
+def jerk_floor(L: np.ndarray, jerk: float, v0: float, v1: float) -> np.ndarray:
+    """Velocidad que permite el tirón en cada punto de un camino con tramos `L`, de v0 a v1."""
+    s = np.concatenate([[0.0], np.cumsum(L)])
+    s0, s1 = math.sqrt(v0 ** 3 / (4.5 * jerk)), math.sqrt(v1 ** 3 / (4.5 * jerk))   # lo recorrido para llegar a v0, v1
+    total = s[-1] + s0 + s1
+    peak = max(jerk * ((32.0 * total / jerk) ** (1.0 / 3.0) / 4.0) ** 2, v0, v1)
+    near = np.minimum(s + s0, s[-1] - s + s1)
+    return np.minimum(np.cbrt(4.5 * jerk * near ** 2), peak)
+
+
 def velocity_profile(P: np.ndarray, prof: Profile, v_cruise: float, end_speed: float = 0.0,
                      start_speed: float = 0.0) -> np.ndarray:
     # (vectorizado: con un bucle de numpy por punto, el perfil se llevaba ~18 ms de cada replanificación de ~55)
@@ -387,10 +404,12 @@ def velocity_profile(P: np.ndarray, prof: Profile, v_cruise: float, end_speed: f
             if v[i] > m:
                 v[i] = m
         return v
-    v = np.array(passes(v))
+    v = raw = np.array(passes(v))
     w = max(1, int(round(prof.acc_hor / prof.jerk / 0.05)))  # suavizado ≈ límite de tirón
     for _ in range(2):
         v = np.minimum(np.convolve(np.pad(v, w, mode="edge"), np.ones(2 * w + 1) / (2 * w + 1), "valid"), v)
+    if SHORT_LEGS:
+        v = np.maximum(v, np.minimum(raw, jerk_floor(L, prof.jerk, float(raw[0]), float(raw[-1]))))
     v[0], v[-1] = min(v[0], start_speed), min(v[-1], end_speed)
     v = np.array(passes(v.tolist()))   # el suavizado puede dejar saltos junto a los extremos: se repasan los límites
     return np.maximum(v, 0.0)

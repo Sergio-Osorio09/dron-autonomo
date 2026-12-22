@@ -51,6 +51,29 @@ CONFIRM_LOOKS = max(8, int(round(1.5 * DET_HZ)))   # imágenes de cerca sin conf
 FALSE_ALARM = 0.01
 LANE = 12.0
 COVERED = 0.5
+# TEJADOS (meta en una azotea o sobre una estantería). El dron daba por mirada una columna cuya altura no conocía (la
+# suponía suelo y era un tejado de 15-20 m), no volvía nunca y buscaba por la calle, por debajo. Ahora:
+#   * una columna de altura desconocida es, con probabilidad HIDDEN, un tejado tan alto como el más alto que conoce el
+#     dron; esa parte solo se descarta mirándola a ESA altura (desde más arriba), no viendo pasar la calle;
+#   * si descubre que es ROOF_RISE m más alta de lo que creía al mirarla, vuelve a estar sin mirar;
+#   * el punto de paso queda sobre lo más alto de alrededor de la zona que quiere ver (no solo de donde se para) y, si
+#     ahí ya solo queda el posible tejado, sobre la altura de ese tejado;
+#   * un punto descartado se puede volver a proponer si ahora es ROOF_RISE m más alto;
+#   * bajo techo, el punto queda CEIL_GAP m por debajo (sobre una estantería de 6 m, 8 m más arriba ya es el otro lado
+#     del techo: el dron recorría el almacén buscando por dónde pasar), justo encima de lo que quiere ver (a 1-2 m
+#     sobre una estantería la cámara no alcanza más allá de 3-5 m), y no hay tejados posibles a menos de CEIL_ROOM m;
+#   * las detecciones a más de AREA_MARGIN m de la zona de búsqueda son falsas alarmas: no se persiguen.
+# DRON_SEARCH_ROOF=0 lo quita todo.
+ROOF = __import__("os").environ.get("DRON_SEARCH_ROOF", "1") != "0"
+HIDDEN = float(__import__("os").environ.get("DRON_SEARCH_HIDDEN", 0.3))   # ESTIMADO
+ROOF_RISE = 2.0
+ROOF_NEAR = 3.0             # m alrededor de la zona que se quiere ver (la fachada se ve antes que el tejado)
+ROOF_H0 = 5.0               # m sobre el suelo: tejado posible mientras no conoce ninguno más alto
+ROOF_AGL = 5.0              # m sobre el tejado posible al repasar
+AREA_MARGIN = 5.0
+CEIL_GAP = 1.6
+CEIL_ROOM = 2.5             # el dron (CEIL_GAP) y algo de altura para verla
+ROOF_AGL_MIN = 2.0          # sobre el tejado, si más arriba no hay camino (el techo de un almacén)
 
 
 def cam_axis(yaw: float) -> np.ndarray:
@@ -83,7 +106,9 @@ class Searcher:
     """Creencia sobre dónde está el objetivo y elección del siguiente punto a visitar."""
 
     def __init__(self, area, strategy: str, surface, visible, range_factor: float = 1.0, prior=None,
-                 target_speed: float = 0.0):
+                 target_speed: float = 0.0, known=None, ceiling=None):
+        """`known(x, y)`: ¿conoce el dron la altura de esa columna? None: las conoce todas (mapa conocido).
+        `ceiling(p)`: altura del techo sobre el dron, o +inf."""
         if strategy not in STRATEGIES:
             raise ValueError("Estrategia de búsqueda desconocida %r" % strategy)
         self.area, self.strategy = area, strategy
@@ -118,12 +143,31 @@ class Searcher:
         self._Z = None
         self.rejected: List[np.ndarray] = []   # puntos a los que no se pudo llegar (no se vuelven a proponer)
         self._center = None                     # zona que se quería mirar con el último punto propuesto
+        self.roof = ROOF and target_speed <= 0 and prior is None   # metas quietas (un vehículo no está en un tejado)
+        self.known, self.ceiling = known, ceiling
+        self.z_max = math.inf                  # altura máxima del punto de paso (bajo techo)
+        self.z_wind = math.inf                 # y altura máxima mientras arriba sople demasiado (Mission._wind_drop)
+        self._z_seen = np.full(self.shape, np.nan)   # altura que creía cada columna cuando la miró
+        self._known = np.ones(self.shape, bool)
+        self.Q2 = np.ones(self.shape)          # probabilidad de no haber visto un tejado en esa columna...
+        self._z2 = np.full(self.shape, -np.inf)   # ...hasta esta altura
+        self.roof_z = -math.inf                # el tejado más alto que conoce en la zona
+        self.rejected_z: List[float] = []      # altura a la que se descartó cada punto de `rejected`
+        self.goal_low: Optional[np.ndarray] = None   # el mismo punto, lo más bajo que aún ve la zona
 
     # ------------------------------------------------------------------ creencia
     def cells_xyz(self):
         X, Y = np.meshgrid(self.cx, self.cy, indexing="ij")
         if self._Z is None or self.glimpses % 4 == 0:  # la superficie (sobre todo la aprendida) cambia despacio
             self._Z = np.array([[self.surface(x, y) for y in self.cy] for x in self.cx])
+            if self.roof:
+                if self.known is not None:
+                    self._known = np.array([[self.known(x, y) for y in self.cy] for x in self.cx])
+                rise = self._Z > self._z_seen + ROOF_RISE             # era un tejado: lo mirado fue otra cosa...
+                self.Q[rise] = np.where(self._z2 >= self._Z - ROOF_RISE, self.Q2, 1.0)[rise]   # (o ya se miró ahí)
+                self._z_seen[rise] = self._Z[rise]
+                self.roof_z = min(max(float(self._Z.max()), float(np.median(self._Z)) + ROOF_H0),
+                                  self.z_max + CEIL_GAP - CEIL_ROOM)
         return np.stack([X, Y, self._Z + 0.05], axis=-1)
 
     def glimpse(self, est_p, yaw, detection, visible=None, by=0):
@@ -132,6 +176,11 @@ class Searcher:
         self.glimpses += 1
         self._hit_now = False
         vis_fn = visible or self.visible
+        if self.roof and detection is not None and self.candidate is None:
+            x0, x1, y0, y1 = self.area
+            if not (x0 - AREA_MARGIN <= detection[0] <= x1 + AREA_MARGIN
+                    and y0 - AREA_MARGIN <= detection[1] <= y1 + AREA_MARGIN):
+                detection = None
         if detection is not None:
             if self.candidate is not None and np.linalg.norm(detection[:2] - self.candidate["pos"][:2]) < 3.0:
                 self.confirm_hits.append(np.asarray(detection))
@@ -152,20 +201,35 @@ class Searcher:
                     self.detections.append(self.candidate)
                     self.recent = []
             return
-        C = self.cells_xyz().reshape(-1, 3)
-        rel = C - est_p
-        dist = np.linalg.norm(rel, axis=1)
-        pd = p_detect(dist, self.range_factor) * in_cone(rel, yaw)
-        idx = np.flatnonzero(pd > 0.01)
-        if len(idx):
-            vis = vis_fn(est_p, C[idx])
-            pd[idx] *= vis
-            pd[np.setdiff1d(np.arange(len(pd)), idx)] = 0.0
+        pd = self._pd(self.cells_xyz().reshape(-1, 3), est_p, yaw, vis_fn)
         pd = pd.reshape(self.shape)
-        self.P *= (1.0 - pd)
+        self.Q *= (1.0 - pd)
+        if self.roof:       # blanco quieto y a priori uniforme: la creencia es la probabilidad de no haberlo visto
+            looked = pd > 0.01
+            self._z_seen[looked] = self._Z[looked]
+            if not self._known.all():
+                again = self.roof_z > self._z2 + ROOF_RISE            # conoce uno más alto: a esa altura no ha mirado
+                self.Q2[again] = 1.0
+                self._z2[again] = self.roof_z
+                C = self.cells_xyz().reshape(-1, 3).copy()
+                C[:, 2] = np.maximum(C[:, 2], self.roof_z)
+                C = C[~self._known.ravel()]
+                self.Q2[~self._known] *= 1.0 - self._pd(C, est_p, yaw, vis_fn)
+            self.P = np.where(self._known, self.Q, (1.0 - HIDDEN) * self.Q + HIDDEN * self.Q2) + 1e-9
+        else:
+            self.P *= (1.0 - pd)
         s = self.P.sum()
         self.P = self.P / s if s > 1e-12 else np.full(self.shape, 1.0 / self.P.size)
-        self.Q *= (1.0 - pd)
+
+    def _pd(self, C, est_p, yaw, vis_fn):
+        """Probabilidad de que esta imagen detecte la plataforma si está en cada punto de C (N × 3)."""
+        rel = C - est_p
+        pd = p_detect(np.linalg.norm(rel, axis=1), self.range_factor) * in_cone(rel, yaw)
+        idx = np.flatnonzero(pd > 0.01)
+        out = np.zeros(len(pd))
+        if len(idx):
+            out[idx] = pd[idx] * vis_fn(est_p, C[idx])
+        return out
 
     def predict(self, dt: float):
         """(fase 4) Modelo de movimiento del blanco (cadena de Markov de la teoría de búsqueda de blancos móviles):
@@ -223,10 +287,37 @@ class Searcher:
         ningún otro, como en la cobertura de Cortés et al.) y lejos de los puntos que ya han elegido los demás
         (subasta voraz: el primero que lo pide se lo queda). `agl`: capa de altura propia (separación vertical)."""
         self._team = team
+        if self.roof and self.ceiling is not None:
+            self.z_max = self.ceiling(est_p) - CEIL_GAP
         x, y = {"barrido": self._lawnmower, "fronteras": self._frontier, "bayesiana": self._bayes}[self.strategy](est_p)
         self._team = None
         self.goal = np.array([x, y, self._z(x, y, SEARCH_AGL + agl)])
+        self.goal_low = None
+        if self.roof and self._center is not None:
+            top = self._top(self._center)
+            i = int(np.argmin(np.abs(self.cx - self._center[0])))
+            j = int(np.argmin(np.abs(self.cy - self._center[1])))
+            if not self._known[i, j] and self.Q[i, j] < 0.5 * self.Q2[i, j]:      # solo queda el posible tejado
+                self.goal_low = np.array([x, y, max(self.goal[2], self.roof_z + ROOF_AGL_MIN)])
+                self.goal[2] = max(self.goal[2], self.roof_z + ROOF_AGL)
+            elif top + SEARCH_AGL + agl > self.goal[2] + 0.5:
+                self.goal_low = np.array([x, y, max(self.goal[2], top + ROOF_AGL_MIN)])
+                self.goal[2] = top + SEARCH_AGL + agl
+        if self.goal[2] > self.z_max:
+            self.goal[2] = self.z_max
+            self.goal_low = None
+        if self.goal[2] > self.z_wind:
+            self.goal[2] = self.z_wind
+            self.goal_low = None
         return self.goal
+
+    def _top(self, c) -> float:
+        """Lo más alto que conoce el dron alrededor de la zona que quiere ver."""
+        if self._Z is None:
+            self.cells_xyz()
+        X, Y = np.meshgrid(self.cx, self.cy, indexing="ij")
+        near = np.hypot(X - c[0], Y - c[1]) <= ROOF_NEAR
+        return float(self._Z[near].max()) if near.any() else float(self.surface(c[0], c[1]))
 
     def _team_mask(self, est_p):
         """Celdas permitidas para este dron en el enjambre (Voronoi y sin los puntos de los demás)."""
@@ -245,10 +336,32 @@ class Searcher:
     def reject(self, goal):
         """El planificador no encuentra camino hasta `goal` (p. ej. un edificio que acaba de descubrir)."""
         self.rejected.append(np.asarray(goal[:2], float))
+        self.rejected_z.append(float(goal[2]))
         if self._center is not None:           # y la zona que se quería mirar desde ahí
             self.rejected.append(self._center)
+            self.rejected_z.append(float(goal[2]))
+
+    def _rejected_now(self, X, Y):
+        """Celdas descartadas: a menos de 4 m de un punto descartado (salvo que ahora se miren desde más arriba)."""
+        bad = np.zeros(self.shape, bool)
+        if not self.rejected:
+            return bad
+        high = None
+        if self.roof and self._Z is not None:
+            from scipy.ndimage import maximum_filter
+            high = maximum_filter(self._Z, size=2 * int(ROOF_NEAR // CELL) + 1) + SEARCH_AGL
+            high = np.where(~self._known & (self.Q < 0.5 * self.Q2), np.maximum(high, self.roof_z + ROOF_AGL), high)
+            high = np.minimum(high, min(self.z_max, self.z_wind))
+        for r, z in zip(self.rejected, self.rejected_z):
+            near = np.hypot(X - r[0], Y - r[1]) <= 4.0
+            bad |= near if high is None else near & (high <= z + ROOF_RISE)
+        return bad
 
     def _ok(self, xy) -> bool:
+        if self.roof and self._Z is not None:
+            top = min(self._top(xy) + SEARCH_AGL, self.z_max, self.z_wind)
+            return all(np.linalg.norm(np.asarray(xy) - r) > 4.0 or top > z + ROOF_RISE
+                       for r, z in zip(self.rejected, self.rejected_z))
         return all(np.linalg.norm(np.asarray(xy) - r) > 4.0 for r in self.rejected)
 
     def _lawnmower(self, est_p):
@@ -311,14 +424,17 @@ class Searcher:
         d = np.hypot(X - est_p[0], Y - est_p[1])
         score = mass / (d + 10.0)
         score[~self._team_mask(est_p)] = -1.0
-        for r in self.rejected:
-            score[np.hypot(X - r[0], Y - r[1]) <= 4.0] = -1.0
+        score[self._rejected_now(X, Y)] = -1.0
+        if self.roof and score.max() <= 0.0 and self.rejected:    # todo descartado: empezar de nuevo
+            self.rejected, self.rejected_z = [], []
+            score = mass / (d + 10.0)
         i, j = np.unravel_index(int(np.argmax(score)), score.shape)
         c = np.array([self.cx[i], self.cy[j]])
         self._center = c
         u = c - est_p[:2]
         n = np.linalg.norm(u)
-        p = c - (u / n) * min(5.0, 0.5 * n) if n > 1e-6 else c
+        back = min(5.0, 0.5 * n) if math.isinf(self.z_max) else 0.0
+        p = c - (u / n) * back if n > 1e-6 else c
         return float(p[0]), float(p[1])
 
     def _nearest_in_area(self, est_p):

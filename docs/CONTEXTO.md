@@ -511,6 +511,13 @@ Detalle y tablas en `docs/HITOS.md`, hito 24; fuentes en `docs/INVESTIGACION.md`
   perfecto y no hay nada que corregir. Y con 30 semillas en el bosque denso el ruido parece un efecto (lección: 60).
 - `drop_at=t` suelta la carga útil; el estimador de masa de PX4 se modela como medida directa (empuje / (a + g)).
 
+## 3m. Lo que no se ha visto no está descartado (21-12-2026)
+
+- Una columna de altura desconocida no es suelo: la búsqueda la daba por mirada pasando por la calle y no volvía a por la azotea.
+- Un perfil de velocidad suavizado hay que probarlo también en tramos de 0,3 a 3 m: el fallo (29 s para 1,6 m) no se veía en
+  los vuelos largos, solo como "duda mucho al buscar".
+- Buscar más alto es buscar con más viento: si no avanza, bajar. Tablas en `docs/BITACORA.md`, 21-12-2026 (10).
+
 ## 4. Resultados
 
 Ver `eval/resultados.md` (3 drones × 20 escenarios: viento, ruido, terrenos, metas, lluvia, densidad, carrera,

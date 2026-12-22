@@ -78,3 +78,15 @@ def test_terrain_rays_and_surface():
     x, y = 45.0, 30.0
     top = w.surface(x, y)
     assert abs(w.ray((x, y, top + 20), (0, 0, -1), 40) - 20) < 0.3 or top < w.terrain.height(x, y) + 20
+
+
+def test_short_legs_are_flown_at_the_speed_the_jerk_allows():
+    """Desde parado, avanzar 1,6 m tardaba 29 s: el suavizado aplastaba los tramos más cortos que su ventana."""
+    from dron.planning import straight
+    for key in ("x650", "mini"):
+        prof = PROFILES[key]
+        for d in (0.5, 1.0, 1.6, 3.0):
+            tr = straight(prof, np.zeros(3), np.array([d, 0.0, 0.0]), prof.v_cruise)
+            best = (32.0 * d / prof.jerk) ** (1 / 3)        # de parado a parado con el tirón máximo
+            assert 0.5 * best < tr.duration < 2.0 * best + 0.5, (key, d, tr.duration, best)
+            assert max(tr.speed) <= prof.v_cruise + 1e-6

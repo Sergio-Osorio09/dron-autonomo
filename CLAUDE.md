@@ -39,6 +39,10 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
   memoria de 2 s de lo visto cerca, `DRON_CP_MEM`), que solo cuentan si el dron los va a barrer (bitácora del 21-12-2026).
 - En la carrera, la embestida (`mission.RAM`) desbloquea inclinación y velocidad con la meta a la vista (`DRON_RAM=0`
   la quita). Con búsqueda, un objetivo en movimiento solo se conoce por la cámara (`Mission.camera_only`).
+- Búsqueda en tejados (`dron/search.py`, `DRON_SEARCH_ROOF=0` la quita): una columna cuya altura no conoce puede ser un tejado
+  (`DRON_SEARCH_HIDDEN`, 0,3 ESTIMADO) y solo se descarta mirándola desde arriba; bajo techo busca justo debajo de él. Si el
+  viento de altura no le deja avanzar, baja 6 m (`DRON_WIND_DROP`; 0 lo quita). El planificador vuela los tramos cortos con el
+  tirón del dron (`DRON_SHORT_LEGS=0`: como antes, 1 m tardaba 20 s; bitácora del 21-12-2026).
 - La web (`ui/`) solo dibuja; three.js se carga desde jsDelivr.
 - Código y textos en español.
 - Un solo dron por vuelo: el enjambre (varios drones, fase 5) queda para el futuro. Su código sigue, pero la interfaz
@@ -61,7 +65,7 @@ la fase 2) y el plan de la fase 2. **Al terminar una sesión, añade una entrada
 ## Comandos
 
 ```bash
-python -m pytest -q                                   # 82 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
+python -m pytest -q                                   # 87 tests (+2 del enjambre con DRON_SWARM=1), ~1 min
 python server.py                                      # http://127.0.0.1:7873
 python eval/eval_headless.py --flights 1 --jobs 10 --md eval/resultados.md          # fases 1, 2 y 4, ~5 min
 python eval/eval_search.py --jobs 10 --md eval/resultados_busqueda.md               # fase 3, ~5 min
